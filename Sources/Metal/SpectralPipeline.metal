@@ -78,6 +78,7 @@ struct MetalFilmUniforms {
 
     float4 cinemaSplitTone;
     float4 cinemaOpticsAndStep;
+    float4 autoWBExposureRGB;
 };
 
 constant float LOG2_10 = 3.321928095f;
@@ -442,7 +443,7 @@ kernel void kernel_fused_realtime_darkroom(
     float peakLin = max(max(baseLin.r, baseLin.g), baseLin.b);
     float hlKnee = max(peakLin - 0.54f, 0.0f) * (1.0f / 0.46f);
     float hlBoost = 1.0f + 1.85f * pow(hlKnee, 1.85f);
-    float3 rgb = baseLin * hlBoost * u.exposureScale;
+    float3 rgb = baseLin * u.autoWBExposureRGB.rgb * hlBoost * u.exposureScale;
 
     float cosThetaSq = 1.0f / (1.0f + rSq * 0.25f);
     float vignette = mix(1.0f, cosThetaSq * cosThetaSq, u.opticalVignetteStrength);
@@ -536,9 +537,9 @@ kernel void kernel_fused_realtime_darkroom(
     float hlGold = u.cinemaSplitTone.z;
 
     float3 zoneLogPrintShift = float3(
-        shWeight * (0.24f * shTR + 0.08f * shGM) - hlWeight * (0.22f * hlGold),
-        shWeight * (-0.26f * shGM + 0.04f * shTR) + hlWeight * (0.09f * hlGold),
-        shWeight * (-0.22f * shTR + 0.10f * shGM) + hlWeight * (0.28f * hlGold)
+        shWeight * (0.18f * shTR + 0.06f * shGM) - hlWeight * (0.12f * hlGold),
+        shWeight * (-0.20f * shGM + 0.03f * shTR) + hlWeight * (0.04f * hlGold),
+        shWeight * (-0.16f * shTR + 0.08f * shGM) + hlWeight * (0.16f * hlGold)
     );
 
     float3 netPrintOrScanDensity = float3(0.0f);
@@ -736,9 +737,14 @@ kernel void kernel_spectral_upsample_and_expose(
         baseLin = max(inSceneLinear.sample(bilinearSampler, normCenterUV).rgb, float3(1e-6f));
     }
 
-    float peakLin = max(max(baseLin.r, baseLin.g), baseLin.b);
-    float hlKnee = max(peakLin - 0.54f, 0.0f) * (1.0f / 0.46f);
-    float hlBoost = 1.0f + 1.85f * pow(hlKnee, 1.85f);
+    baseLin *= u.autoWBExposureRGB.rgb;
+    bool isExtendedRaw = (u.cinemaOpticsAndStep.z > 0.5f);
+    float hlBoost = 1.0f;
+    if (!isExtendedRaw) {
+        float peakLin = max(max(baseLin.r, baseLin.g), baseLin.b);
+        float hlKnee = clamp((peakLin - 0.54f) * (1.0f / 0.46f), 0.0f, 1.0f);
+        hlBoost = 1.0f + 1.85f * pow(hlKnee, 1.85f);
+    }
     float3 rgb = baseLin * hlBoost * u.exposureScale;
 
     float cosThetaSq = 1.0f / (1.0f + rSq * 0.25f);
@@ -969,9 +975,9 @@ kernel void kernel_enlarger_print_and_grain(
     float hlGold = u.cinemaSplitTone.z;
 
     float3 zoneLogPrintShift = float3(
-        shWeight * (0.24f * shTR + 0.08f * shGM) - hlWeight * (0.22f * hlGold),
-        shWeight * (-0.26f * shGM + 0.04f * shTR) + hlWeight * (0.09f * hlGold),
-        shWeight * (-0.22f * shTR + 0.10f * shGM) + hlWeight * (0.28f * hlGold)
+        shWeight * (0.18f * shTR + 0.06f * shGM) - hlWeight * (0.12f * hlGold),
+        shWeight * (-0.20f * shGM + 0.03f * shTR) + hlWeight * (0.04f * hlGold),
+        shWeight * (-0.16f * shTR + 0.08f * shGM) + hlWeight * (0.16f * hlGold)
     );
 
     if (isReversal) {

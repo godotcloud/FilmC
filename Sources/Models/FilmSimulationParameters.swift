@@ -114,7 +114,9 @@ public struct FilmSimulationParameters: Codable, Equatable {
     public var filmFormatGate: FilmFormatGate = .fullFrame35mm
     public var lensFocalLengthMM: Float = 26.0
 
-    // Stage 1: Exposure & Optics
+    // Stage 0 & 1: 12MP ProRAW Capture, Auto WB/Exposure & Optics
+    public var captureProRAW12MP: Bool = true
+    public var autoWhiteBalanceAndExposure: Bool = true
     public var exposureCompensationEV: Float = 0.0
     public var autoPrintExposureComp: Bool = true
     public var sceneIlluminantKelvin: Float = 5500.0
@@ -234,14 +236,14 @@ public enum HKCinemaRecipeDatabase {
                 p.negativeStockID = "kodak_vision_500t_5279"
                 p.printStockID = "kodak_premier_2393"
                 p.filmFormatGate = .super35Motion
-                p.pushPullStops = 0.85
+                p.pushPullStops = 0.45
                 p.dirCouplerAmount = 1.48
-                p.dichroicYellowCC = 16.0
-                p.dichroicMagentaCC = 10.0
-                p.dichroicCyanCC = -14.0
+                p.dichroicYellowCC = 7.0
+                p.dichroicMagentaCC = 5.0
+                p.dichroicCyanCC = -6.0
                 p.shadowSplitGreenMagenta = -0.35
                 p.shadowSplitTealRed = -0.45
-                p.highlightWarmthGold = 0.68
+                p.highlightWarmthGold = 0.30
                 p.chiaroscuroContrast = 0.25
                 p.printGammaContrast = 1.06
                 p.diffusionModel = .vintageSoftLens
@@ -265,14 +267,14 @@ public enum HKCinemaRecipeDatabase {
                 p.negativeStockID = "kodak_vision_500t_5279"
                 p.printStockID = "kodak_premier_2393"
                 p.filmFormatGate = .super35Motion
-                p.pushPullStops = 0.85
+                p.pushPullStops = 0.45
                 p.dirCouplerAmount = 1.42
-                p.dichroicYellowCC = 14.0
+                p.dichroicYellowCC = 6.0
                 p.dichroicMagentaCC = -8.0
                 p.dichroicCyanCC = 4.0
                 p.shadowSplitGreenMagenta = 0.65
                 p.shadowSplitTealRed = 0.20
-                p.highlightWarmthGold = 0.72
+                p.highlightWarmthGold = 0.32
                 p.chiaroscuroContrast = 0.22
                 p.printGammaContrast = 1.06
                 p.diffusionModel = .vintageSoftLens
@@ -296,14 +298,14 @@ public enum HKCinemaRecipeDatabase {
                 p.negativeStockID = "eastman_exr_500t_5298"
                 p.printStockID = "kodak_vision_2383"
                 p.filmFormatGate = .super35Motion
-                p.pushPullStops = 1.00
+                p.pushPullStops = 0.55
                 p.dirCouplerAmount = 1.38
                 p.dichroicYellowCC = 8.0
                 p.dichroicMagentaCC = -14.0
                 p.dichroicCyanCC = 8.0
                 p.shadowSplitGreenMagenta = 0.75
                 p.shadowSplitTealRed = 0.45
-                p.highlightWarmthGold = 0.62
+                p.highlightWarmthGold = 0.28
                 p.crossProcessAmount = 0.25
                 p.chiaroscuroContrast = 0.15
                 p.stepPrintTrail = 0.0
@@ -328,14 +330,14 @@ public enum HKCinemaRecipeDatabase {
                 p.negativeStockID = "eastman_exr_500t_5298"
                 p.printStockID = "kodak_premier_2393"
                 p.filmFormatGate = .super35Motion
-                p.pushPullStops = 1.25
+                p.pushPullStops = 0.70
                 p.dirCouplerAmount = 1.48
                 p.dichroicYellowCC = 4.0
                 p.dichroicMagentaCC = -18.0
                 p.dichroicCyanCC = 12.0
                 p.shadowSplitGreenMagenta = 0.85
                 p.shadowSplitTealRed = 0.55
-                p.highlightWarmthGold = 0.58
+                p.highlightWarmthGold = 0.26
                 p.crossProcessAmount = 0.55
                 p.chiaroscuroContrast = 0.35
                 p.wideAngleDistortion = 0.0
@@ -361,14 +363,14 @@ public enum HKCinemaRecipeDatabase {
                 p.negativeStockID = "kodak_vision_500t_5279"
                 p.printStockID = "kodak_premier_2393"
                 p.filmFormatGate = .super35Motion
-                p.pushPullStops = 1.10
+                p.pushPullStops = 0.60
                 p.dirCouplerAmount = 1.42
-                p.dichroicYellowCC = 24.0
+                p.dichroicYellowCC = 11.0
                 p.dichroicMagentaCC = 4.0
-                p.dichroicCyanCC = -12.0
+                p.dichroicCyanCC = -5.0
                 p.shadowSplitGreenMagenta = 0.15
                 p.shadowSplitTealRed = -0.20
-                p.highlightWarmthGold = 0.85
+                p.highlightWarmthGold = 0.38
                 p.crossProcessAmount = 0.30
                 p.chiaroscuroContrast = 0.25
                 p.bleachBypassAmount = 0.15
@@ -390,7 +392,7 @@ public enum HKCinemaRecipeDatabase {
                 p.negativeStockID = "eastman_double_x_5222"
                 p.printStockID = "ilford_multigrade_fb"
                 p.filmFormatGate = .super35Motion
-                p.pushPullStops = 1.20
+                p.pushPullStops = 0.65
                 p.chiaroscuroContrast = 0.35
                 p.enlargerLightSource = .condenserPointSource
                 p.bwMultigradeFilterGrade = 3.8
@@ -412,7 +414,7 @@ public enum HKCinemaRecipeDatabase {
                 p.negativeStockID = "eastman_exr_500t_5298"
                 p.printStockID = "kodak_vision_2383"
                 p.filmFormatGate = .super35Motion
-                p.pushPullStops = 0.75
+                p.pushPullStops = 0.40
                 p.dirCouplerAmount = 1.25
                 p.dichroicYellowCC = 6.0
                 p.dichroicMagentaCC = -20.0
@@ -441,15 +443,15 @@ public enum HKCinemaRecipeDatabase {
                 p.negativeStockID = "kodak_vision3_500t"
                 p.printStockID = "kodak_premier_2393"
                 p.filmFormatGate = .super35Motion
-                p.pushPullStops = 0.90
-                p.bleachBypassAmount = 0.30
-                p.dichroicYellowCC = 16.0
+                p.pushPullStops = 0.48
+                p.bleachBypassAmount = 0.18
+                p.dichroicYellowCC = 7.0
                 p.dichroicMagentaCC = 2.0
                 p.dichroicCyanCC = -8.0
                 p.shadowSplitGreenMagenta = 0.10
                 p.shadowSplitTealRed = 0.15
-                p.highlightWarmthGold = 0.75
-                p.chiaroscuroContrast = 0.45
+                p.highlightWarmthGold = 0.34
+                p.chiaroscuroContrast = 0.28
                 p.printGammaContrast = 1.08
                 p.diffusionModel = .blackProMist1_4
                 p.bloomStrength = 0.22
@@ -469,15 +471,15 @@ public enum HKCinemaRecipeDatabase {
                 p.negativeStockID = "kodak_vision_500t_5279"
                 p.printStockID = "kodak_premier_2393"
                 p.filmFormatGate = .super35Motion
-                p.pushPullStops = 1.05
-                p.bleachBypassAmount = 0.42
+                p.pushPullStops = 0.55
+                p.bleachBypassAmount = 0.24
                 p.dichroicYellowCC = -14.0
                 p.dichroicMagentaCC = -4.0
                 p.dichroicCyanCC = 14.0
                 p.shadowSplitGreenMagenta = 0.15
                 p.shadowSplitTealRed = 0.80
                 p.highlightWarmthGold = 0.30
-                p.chiaroscuroContrast = 0.65
+                p.chiaroscuroContrast = 0.38
                 p.printGammaContrast = 1.12
                 p.enlargerLightSource = .condenserPointSource
                 p.diffusionModel = .blackProMist1_8
@@ -499,16 +501,16 @@ public enum HKCinemaRecipeDatabase {
                 p.negativeStockID = "fujifilm_eterna_vivid_500t_8547"
                 p.printStockID = "kodak_premier_2393"
                 p.filmFormatGate = .super35Motion
-                p.pushPullStops = 0.95
-                p.bleachBypassAmount = 0.38
-                p.dichroicYellowCC = 16.0
+                p.pushPullStops = 0.50
+                p.bleachBypassAmount = 0.22
+                p.dichroicYellowCC = 7.0
                 p.dichroicMagentaCC = -4.0
                 p.dichroicCyanCC = -6.0
                 p.shadowSplitGreenMagenta = 0.25
                 p.shadowSplitTealRed = -0.15
-                p.highlightWarmthGold = 0.65
+                p.highlightWarmthGold = 0.30
                 p.crossProcessAmount = 0.10
-                p.chiaroscuroContrast = 0.55
+                p.chiaroscuroContrast = 0.32
                 p.printGammaContrast = 1.10
                 p.opticalVignettingStrength = 0.36
                 p.grainStrength = 1.20
@@ -526,15 +528,15 @@ public enum HKCinemaRecipeDatabase {
                 p.negativeStockID = "eastman_exr_500t_5298"
                 p.printStockID = "kodak_vision_2383"
                 p.filmFormatGate = .super35Motion
-                p.pushPullStops = 0.80
-                p.bleachBypassAmount = 0.30
+                p.pushPullStops = 0.42
+                p.bleachBypassAmount = 0.18
                 p.dichroicYellowCC = -15.0
                 p.dichroicMagentaCC = -2.0
                 p.dichroicCyanCC = 12.0
                 p.shadowSplitGreenMagenta = 0.05
                 p.shadowSplitTealRed = 0.65
                 p.highlightWarmthGold = 0.15
-                p.chiaroscuroContrast = 0.45
+                p.chiaroscuroContrast = 0.28
                 p.printGammaContrast = 1.08
                 p.opticalVignettingStrength = 0.32
                 p.grainStrength = 1.15
@@ -599,6 +601,8 @@ public struct MetalFilmUniforms {
 
     /// `x = shadowSplitGreenMagenta`, `y = shadowSplitTealRed`, `z = highlightWarmthGold`, `w = crossProcessAmount`
     public var cinemaSplitTone: SIMD4<Float>
-    /// `x = wideAngleDistortion`, `y = stepPrintTrail`, `z = reserved`, `w = reserved`
+    /// `x = wideAngleDistortion`, `y = stepPrintTrail`, `z = isExtendedRaw (1.0/0.0)`, `w = reserved`
     public var cinemaOpticsAndStep: SIMD4<Float>
+    /// `rgb = linear RAW Auto-WB & Auto-Exposure gain`, `w = 1.0`
+    public var autoWBExposureRGB: SIMD4<Float>
 }

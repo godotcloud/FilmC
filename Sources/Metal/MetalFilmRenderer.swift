@@ -379,7 +379,9 @@ public final class MetalFilmRenderer {
     public func buildMetalUniformsAndTables(
         params: FilmSimulationParameters,
         imageWidth: Int,
-        isRealtimeFastMode: Bool = true
+        isRealtimeFastMode: Bool = true,
+        isExtendedRaw: Bool = false,
+        autoWBExposureRGB: SIMD3<Float> = SIMD3<Float>(1.0, 1.0, 1.0)
     ) -> (
         uniforms: MetalFilmUniforms,
         sens: [SIMD4<Float>],
@@ -515,9 +517,10 @@ public final class MetalFilmRenderer {
             cinemaOpticsAndStep: SIMD4<Float>(
                 params.wideAngleDistortion,
                 params.stepPrintTrail,
-                isRealtimeFastMode ? 1.0 : 0.0,
-                0.0
-            )
+                isExtendedRaw ? 1.0 : 0.0,
+                isRealtimeFastMode ? 1.0 : 0.0
+            ),
+            autoWBExposureRGB: SIMD4<Float>(autoWBExposureRGB.x, autoWBExposureRGB.y, autoWBExposureRGB.z, 1.0)
         )
 
         return (uniforms, tables.sens, tables.negDye, tables.prtSens, tables.prtDye)
@@ -716,7 +719,9 @@ public final class MetalFilmRenderer {
     // MARK: - 2. Offline Full-Resolution 12MP (3024x4032) Still Photo Darkroom Export
     public func renderFullResolutionPhoto(
         inputLinearTexture: MTLTexture,
-        params: FilmSimulationParameters
+        params: FilmSimulationParameters,
+        isExtendedRaw: Bool = false,
+        autoWBExposureRGB: SIMD3<Float> = SIMD3<Float>(1.0, 1.0, 1.0)
     ) -> MTLTexture? {
         photoRenderLock.lock()
         defer { photoRenderLock.unlock() }
@@ -728,7 +733,13 @@ public final class MetalFilmRenderer {
             return nil
         }
 
-        var pack = buildMetalUniformsAndTables(params: params, imageWidth: fullW, isRealtimeFastMode: false)
+        var pack = buildMetalUniformsAndTables(
+            params: params,
+            imageWidth: fullW,
+            isRealtimeFastMode: false,
+            isExtendedRaw: isExtendedRaw,
+            autoWBExposureRGB: autoWBExposureRGB
+        )
         let tableBytes = 81 * MemoryLayout<SIMD4<Float>>.stride
         let tgSize = MTLSize(width: 16, height: 16, depth: 1)
         let tgCount = MTLSize(width: (fullW + 15) / 16, height: (fullH + 15) / 16, depth: 1)

@@ -257,7 +257,7 @@ public final class CameraCaptureService: NSObject, ObservableObject {
         self.metalRenderer = renderer
         if let dev = renderer?.device {
             self.ciContext = CIContext(mtlDevice: dev, options: [
-                .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) as Any,
+                .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB) as Any,
                 .outputColorSpace: CGColorSpace(name: CGColorSpace.displayP3) as Any,
                 .cacheIntermediates: false
             ])
@@ -340,6 +340,16 @@ public final class CameraCaptureService: NSObject, ObservableObject {
         photoOutput.isHighResolutionCaptureEnabled = true
         if photoOutput.maxPhotoQualityPrioritization.rawValue >= AVCapturePhotoOutput.QualityPrioritization.quality.rawValue {
             photoOutput.maxPhotoQualityPrioritization = .quality
+        }
+        if #available(iOS 14.3, *), photoOutput.isAppleProRAWSupported {
+            photoOutput.isAppleProRAWEnabled = true
+        }
+        if #available(iOS 16.0, *) {
+            if let maxDims = cameraDevice.activeFormat.supportedMaxPhotoDimensions.max(by: {
+                Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height)
+            }) {
+                photoOutput.maxPhotoDimensions = maxDims
+            }
         }
 
         do {
@@ -440,6 +450,15 @@ public final class CameraCaptureService: NSObject, ObservableObject {
                     self.session.sessionPreset = .photo
                 }
                 self.photoOutput.isHighResolutionCaptureEnabled = true
+                if #available(iOS 14.3, *), self.photoOutput.isAppleProRAWSupported {
+                    self.photoOutput.isAppleProRAWEnabled = true
+                }
+                if #available(iOS 16.0, *),
+                   let maxDims = device.activeFormat.supportedMaxPhotoDimensions.max(by: {
+                       Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height)
+                   }) {
+                    self.photoOutput.maxPhotoDimensions = maxDims
+                }
             } else {
                 self.photoOutput.isHighResolutionCaptureEnabled = false
                 let desiredFPS = Double(fpsOption.rawValue)
@@ -504,7 +523,8 @@ public final class CameraCaptureService: NSObject, ObservableObject {
                     vConn.videoOrientation = orient
                 }
                 if vConn.isVideoStabilizationSupported {
-                    vConn.preferredVideoStabilizationMode = isVideo ? .standard : .off
+                    // Keep full uncropped sensor FOV (iPhone 13 Pro Max uses hardware Sensor-Shift OIS without digital EIS crop)
+                    vConn.preferredVideoStabilizationMode = .off
                 }
             }
 
@@ -683,12 +703,13 @@ public final class CameraCaptureService: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Zero-Lag 12MP (3024x4032) Full-Resolution Still Photo Capture
+    // MARK: - 12MP (4032×3024) Apple ProRAW / Bayer RAW + Auto WB & Exposure Spectral Darkroom
     public func captureRAWPhoto() {
         guard !isProcessing12MPPhoto else { return }
+        let wantRAW = activeParameters.captureProRAW12MP
         DispatchQueue.main.async {
             self.isProcessing12MPPhoto = true
-            self.statusBannerText = "Developing 12MP Spectral Print..."
+            self.statusBannerText = wantRAW ? "Capturing 12MP ProRAW DNG..." : "Developing 12MP Spectral Print..."
         }
 
         sessionQueue.async { [weak self] in
@@ -700,34 +721,170 @@ public final class CameraCaptureService: NSObject, ObservableObject {
             }
 
             let photoSettings: AVCapturePhotoSettings
-            if self.photoOutput.availablePhotoCodecTypes.contains(.hevc) {
+            var usingProRAW = false
+            var usingBayerRAW = false
+
+            if wantRAW {
+                let rawFormats = self.photoOutput.availableRawPhotoPixelFormatTypes
+                if #available(iOS 14.3, *),
+                   self.photoOutput.isAppleProRAWEnabled,
+                   let proRawFmt = rawFormats.first(where: { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }) {
+                    photoSettings = AVCapturePhotoSettings(rawPixelFormatType: proRawFmt)
+                    usingProRAW = true
+                } else if let bayerFmt = rawFormats.first {
+                    photoSettings = AVCapturePhotoSettings(rawPixelFormatType: bayerFmt)
+                    usingBayerRAW = true
+                } else if self.photoOutput.availablePhotoCodecTypes.contains(.hevc) {
+                    photoSettings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+                } else {
+                    photoSettings = AVCapturePhotoSettings()
+                }
+            } else if self.photoOutput.availablePhotoCodecTypes.contains(.hevc) {
                 photoSettings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
             } else {
                 photoSettings = AVCapturePhotoSettings()
             }
 
-            if self.photoOutput.isHighResolutionCaptureEnabled {
+            if #available(iOS 16.0, *) {
+                photoSettings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
+            } else if self.photoOutput.isHighResolutionCaptureEnabled {
                 photoSettings.isHighResolutionPhotoEnabled = true
             }
-            photoSettings.photoQualityPrioritization = .balanced
+
+            if usingBayerRAW {
+                // Standard Bayer RAW does not support .quality multi-frame fusion; .balanced is max supported
+                photoSettings.photoQualityPrioritization = .balanced
+            } else {
+                // Apple ProRAW & HEVC support full .quality Deep Fusion / Smart HDR hardware pipeline
+                let maxPrio = self.photoOutput.maxPhotoQualityPrioritization
+                photoSettings.photoQualityPrioritization = (maxPrio == .quality) ? .quality : .balanced
+            }
 
             if let photoConn = self.photoOutput.connection(with: .video),
                photoConn.isVideoOrientationSupported {
                 photoConn.videoOrientation = self.currentVideoOrientation
             }
 
+            DispatchQueue.main.async {
+                self.statusBannerText = usingProRAW
+                    ? "Developing 12MP Apple ProRAW..."
+                    : (usingBayerRAW ? "Developing 12MP Bayer RAW..." : "Developing 12MP Spectral Print...")
+            }
             self.photoOutput.capturePhoto(with: photoSettings, delegate: self)
         }
     }
 
-    private func processAndSaveFullResolutionPhoto(photoData: Data, paramsSnapshot: FilmSimulationParameters) {
+    private static func estimateLinearAutoWBAndExposure(ciImage: CIImage, ciContext: CIContext) -> SIMD3<Float> {
+        let extent = ciImage.extent
+        guard extent.width > 8 && extent.height > 8 else {
+            return SIMD3<Float>(1.0, 1.0, 1.0)
+        }
+        let thumbSize = 64
+        let sx = CGFloat(thumbSize) / extent.width
+        let sy = CGFloat(thumbSize) / extent.height
+        let thumb = ciImage
+            .transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
+            .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+
+        let pixelCount = thumbSize * thumbSize
+        var rgba = [Float](repeating: 0, count: pixelCount * 4)
+        let extLinearSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+        ciContext.render(
+            thumb,
+            toBitmap: &rgba,
+            rowBytes: thumbSize * 16,
+            bounds: CGRect(x: 0, y: 0, width: thumbSize, height: thumbSize),
+            format: .RGBAf,
+            colorSpace: extLinearSpace
+        )
+
+        var sumR: Double = 0, sumG: Double = 0, sumB: Double = 0
+        var wbWeightSum: Double = 0
+        var logLumaSum: Double = 0
+        var lumaSamples = [Float]()
+        lumaSamples.reserveCapacity(pixelCount)
+
+        for i in 0..<pixelCount {
+            let r = max(rgba[i * 4 + 0], 0.0)
+            let g = max(rgba[i * 4 + 1], 0.0)
+            let b = max(rgba[i * 4 + 2], 0.0)
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            lumaSamples.append(luma)
+            logLumaSum += Double(logf(max(luma, 1e-4)))
+
+            // Neutral Gray-World estimation over valid mid-tonal range (avoids clipped lamps & deep noise floor)
+            if luma > 0.025 && luma < 2.20 {
+                let maxC = max(r, max(g, b))
+                let minC = min(r, min(g, b))
+                let sat = (maxC - minC) / max(maxC, 1e-4)
+                let w = Double(max(1.0 - sat * 0.75, 0.15))
+                sumR += Double(r) * w
+                sumG += Double(g) * w
+                sumB += Double(b) * w
+                wbWeightSum += w
+            }
+        }
+
+        // 1. Chromatic Adaptation Auto White Balance (72% blend toward neutral D65 so ambient mood stays intact)
+        var wbGain = SIMD3<Float>(1.0, 1.0, 1.0)
+        if wbWeightSum > 10.0 {
+            let avgR = Float(sumR / wbWeightSum)
+            let avgG = Float(sumG / wbWeightSum)
+            let avgB = Float(sumB / wbWeightSum)
+            let meanGray = (avgR + avgG + avgB) / 3.0
+            if meanGray > 1e-4 {
+                let rawGainR = min(max(meanGray / max(avgR, 1e-4), 0.65), 1.48)
+                let rawGainG = min(max(meanGray / max(avgG, 1e-4), 0.78), 1.28)
+                let rawGainB = min(max(meanGray / max(avgB, 1e-4), 0.65), 1.55)
+                wbGain = SIMD3<Float>(
+                    1.0 + (rawGainR - 1.0) * 0.72,
+                    1.0 + (rawGainG - 1.0) * 0.72,
+                    1.0 + (rawGainB - 1.0) * 0.72
+                )
+            }
+        }
+
+        // 2. Scene-Referred Auto Exposure (18% middle-grey anchor + 98.5% highlight headroom protection)
+        let geomMeanLuma = expf(Float(logLumaSum / Double(pixelCount)))
+        var autoEVScale = min(max(0.185 / max(geomMeanLuma, 0.02), 0.58), 2.15)
+        lumaSamples.sort()
+        let p985 = lumaSamples[min(Int(Float(pixelCount) * 0.985), pixelCount - 1)]
+        if p985 * autoEVScale > 2.65 {
+            autoEVScale = max(2.65 / max(p985, 1e-3), 0.52)
+        }
+
+        return wbGain * autoEVScale
+    }
+
+    private func processAndSaveFullResolutionPhoto(photoData: Data, isRawDNG: Bool, paramsSnapshot: FilmSimulationParameters) {
         photoRenderQueue.async { [weak self] in
             guard let self = self,
                   let renderer = self.metalRenderer,
-                  let ciCtx = self.ciContext,
-                  let rawCIImage = CIImage(data: photoData, options: [.applyOrientationProperty: true]) else {
+                  let ciCtx = self.ciContext else {
                 DispatchQueue.main.async { [weak self] in
                     self?.isProcessing12MPPhoto = false
+                }
+                return
+            }
+
+            let decodedCI: CIImage?
+            if isRawDNG {
+                if let rawFilter = CIRAWFilter(imageData: photoData, identifierHint: nil) {
+                    rawFilter.isGamutMappingEnabled = false
+                    rawFilter.boostAmount = 0.0
+                    rawFilter.shadowBias = 0.0
+                    decodedCI = rawFilter.outputImage
+                } else {
+                    decodedCI = CIImage(data: photoData, options: [.applyOrientationProperty: true])
+                }
+            } else {
+                decodedCI = CIImage(data: photoData, options: [.applyOrientationProperty: true])
+            }
+
+            guard let rawCIImage = decodedCI else {
+                DispatchQueue.main.async {
+                    self.isProcessing12MPPhoto = false
                 }
                 return
             }
@@ -741,6 +898,10 @@ public final class CameraCaptureService: NSObject, ObservableObject {
                 }
                 return
             }
+
+            let autoWBExposureRGB: SIMD3<Float> = paramsSnapshot.autoWhiteBalanceAndExposure
+                ? Self.estimateLinearAutoWBAndExposure(ciImage: rawCIImage, ciContext: ciCtx)
+                : SIMD3<Float>(1.0, 1.0, 1.0)
 
             let inDesc = MTLTextureDescriptor.texture2DDescriptor(
                 pixelFormat: .rgba16Float,
@@ -758,7 +919,8 @@ public final class CameraCaptureService: NSObject, ObservableObject {
                 return
             }
 
-            let linearSpace = CGColorSpace(name: CGColorSpace.linearSRGB) ?? CGColorSpaceCreateDeviceRGB()
+            // CRITICAL: Use extendedLinearSRGB so >1.0 RAW highlight headroom is NOT clipped!
+            let extLinearSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) ?? CGColorSpaceCreateDeviceRGB()
             let negFullH: CGFloat = -CGFloat(fullH)
             let flippedInput = rawCIImage
                 .transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
@@ -769,12 +931,14 @@ public final class CameraCaptureService: NSObject, ObservableObject {
                 to: inputLinearTex,
                 commandBuffer: nil,
                 bounds: CGRect(x: 0, y: 0, width: fullW, height: fullH),
-                colorSpace: linearSpace
+                colorSpace: extLinearSpace
             )
 
             guard let developedTex = renderer.renderFullResolutionPhoto(
                 inputLinearTexture: inputLinearTex,
-                params: paramsSnapshot
+                params: paramsSnapshot,
+                isExtendedRaw: isRawDNG,
+                autoWBExposureRGB: autoWBExposureRGB
             ) else {
                 DispatchQueue.main.async {
                     self.isProcessing12MPPhoto = false
@@ -795,7 +959,7 @@ public final class CameraCaptureService: NSObject, ObservableObject {
             guard let jpegData = ciCtx.jpegRepresentation(
                 of: orientedOut,
                 colorSpace: outColorSpace,
-                options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.95]
+                options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.96]
             ) else {
                 DispatchQueue.main.async {
                     self.isProcessing12MPPhoto = false
@@ -810,7 +974,8 @@ public final class CameraCaptureService: NSObject, ObservableObject {
                 DispatchQueue.main.async {
                     self.isProcessing12MPPhoto = false
                     if saved {
-                        self.statusBannerText = "Saved \(fullW)×\(fullH) (12MP) Spectral Print"
+                        let tag = isRawDNG ? "ProRAW" : "12MP"
+                        self.statusBannerText = "Saved \(fullW)×\(fullH) (\(tag) Spectral Print)"
                     }
                 }
             }
@@ -1079,14 +1244,17 @@ extension CameraCaptureService: AVCaptureVideoDataOutputSampleBufferDelegate, AV
             return
         }
 
+        let snapshotParams = self.activeParameters
         if photo.isRawPhoto {
-            PHPhotoLibrary.shared().performChanges({
-                let req = PHAssetCreationRequest.forAsset()
-                req.addResource(with: .photo, data: data, options: nil)
-            }, completionHandler: nil)
+            if self.alsoSaveRawDNG {
+                PHPhotoLibrary.shared().performChanges({
+                    let req = PHAssetCreationRequest.forAsset()
+                    req.addResource(with: .photo, data: data, options: nil)
+                }, completionHandler: nil)
+            }
+            processAndSaveFullResolutionPhoto(photoData: data, isRawDNG: true, paramsSnapshot: snapshotParams)
         } else {
-            let snapshotParams = self.activeParameters
-            processAndSaveFullResolutionPhoto(photoData: data, paramsSnapshot: snapshotParams)
+            processAndSaveFullResolutionPhoto(photoData: data, isRawDNG: false, paramsSnapshot: snapshotParams)
         }
     }
 }

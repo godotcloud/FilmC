@@ -661,6 +661,12 @@ public struct SpektraCamMainView: View {
                                 unit: ""
                             )
                         }
+                        Toggle("12MP Apple ProRAW / DNG", isOn: $params.captureProRAW12MP)
+                            .font(.system(size: 11, design: .monospaced))
+                        Toggle("Auto WB & Exposure (RAW)", isOn: $params.autoWhiteBalanceAndExposure)
+                            .font(.system(size: 11, design: .monospaced))
+                        Toggle("Also Save Original DNG", isOn: $cameraService.alsoSaveRawDNG)
+                            .font(.system(size: 11, design: .monospaced))
                         paramSlider(title: "Negative Exposure EV", value: $params.exposureCompensationEV, range: -4.0...4.0, unit: "EV")
                         Toggle("Auto Print EV Compensation", isOn: $params.autoPrintExposureComp)
                             .font(.system(size: 11, design: .monospaced))
