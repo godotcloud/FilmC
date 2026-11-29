@@ -63,44 +63,47 @@ public enum VideoRecordingPipelineMode: Int, CaseIterable, Identifiable, Equatab
 }
 
 public enum VideoResolutionPreset: String, CaseIterable, Identifiable, Equatable {
-    case hd720p  = "720p"
-    case fhd1080 = "1080p"
-    case uhd4k   = "4K"
+    case hd720p    = "720p"
+    case fhd1080   = "1080p"
+    case uhd4k     = "4K"
+    case openGate43 = "Open Gate 4:3"
 
     public var id: String { rawValue }
 
     public var shortEdge: Int {
         switch self {
-        case .hd720p:  return 720
-        case .fhd1080: return 1080
-        case .uhd4k:   return 2160
+        case .hd720p:     return 720
+        case .fhd1080:    return 1080
+        case .uhd4k:      return 2160
+        case .openGate43: return 2160
         }
     }
 
     public var longEdge: Int {
         switch self {
-        case .hd720p:  return 1280
-        case .fhd1080: return 1920
-        case .uhd4k:   return 3840
+        case .hd720p:     return 1280
+        case .fhd1080:    return 1920
+        case .uhd4k:      return 3840
+        case .openGate43: return 2880
         }
     }
 
-    /// Optimal spectral carrier grid long edge (paired with Stage 5 native full-res 1080p/4K luma detail injection)
-    /// Keeps Stage 0–4 GPU compute time under 1.8ms on A15 Bionic so 60fps never drops a single frame!
     /// True 1:1 native pixel resolution for each selected video preset (zero downsampling!)
     public var metalWorkLongEdge: Int {
         switch self {
-        case .hd720p:  return 1280
-        case .fhd1080: return 1920
-        case .uhd4k:   return 3840
+        case .hd720p:     return 1280
+        case .fhd1080:    return 1920
+        case .uhd4k:      return 3840
+        case .openGate43: return 4032
         }
     }
 
     public var targetBitRate: Int {
         switch self {
-        case .hd720p:  return 22_000_000
-        case .fhd1080: return 50_000_000
-        case .uhd4k:   return 85_000_000
+        case .hd720p:     return 22_000_000
+        case .fhd1080:    return 50_000_000
+        case .uhd4k:      return 95_000_000
+        case .openGate43: return 110_000_000
         }
     }
 }
@@ -181,6 +184,7 @@ public final class CameraCaptureService: NSObject, ObservableObject {
     @Published public var currentVideoOrientation: AVCaptureVideoOrientation = .portrait
     @Published public var statusBannerText: String = "12MP (3024×4032) Spectral Darkroom Ready"
     @Published public var activePixelFormatIs10Bit: Bool = false
+    private var activeOpenGateDims: (longEdge: Int, shortEdge: Int) = (2880, 2160)
 
     // MARK: - Hardware Focus State (`AF-C` / Tap-to-Focus / Voice-Coil `MF` 0.00–1.00)
     @Published public var isManualFocusMode: Bool = false
@@ -380,7 +384,11 @@ public final class CameraCaptureService: NSObject, ObservableObject {
 
         let supportedFormats = videoDataOutput.availableVideoPixelFormatTypes
         let targetFormat: OSType
-        if supportedFormats.contains(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) {
+        var picked10Bit = false
+        if supportedFormats.contains(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange) {
+            targetFormat = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            picked10Bit = true
+        } else if supportedFormats.contains(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) {
             targetFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         } else if supportedFormats.contains(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) {
             targetFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
@@ -422,7 +430,7 @@ public final class CameraCaptureService: NSObject, ObservableObject {
         let codecLabel = self.videoCodec.rawValue
         DispatchQueue.main.async {
             self.isManualFocusMode = false
-            self.activePixelFormatIs10Bit = false
+            self.activePixelFormatIs10Bit = picked10Bit
             self.statusBannerText = isVideo
                 ? "Video Ready (\(resLabel) · \(fpsLabel) · \(codecLabel))"
                 : "12MP (3024×4032) Spectral Darkroom Ready"
@@ -463,53 +471,102 @@ public final class CameraCaptureService: NSObject, ObservableObject {
                 self.photoOutput.isHighResolutionCaptureEnabled = false
                 let desiredFPS = Double(fpsOption.rawValue)
 
-                let targetPreset: AVCaptureSession.Preset
-                switch resOption {
-                case .uhd4k:   targetPreset = .hd4K3840x2160
-                case .fhd1080: targetPreset = .hd1920x1080
-                case .hd720p:  targetPreset = .hd1280x720
-                }
-                if self.session.canSetSessionPreset(targetPreset) {
-                    self.session.sessionPreset = targetPreset
-                } else if self.session.canSetSessionPreset(.hd1920x1080) {
-                    self.session.sessionPreset = .hd1920x1080
-                }
-
-                let currentSupportsFPS = device.activeFormat.videoSupportedFrameRateRanges.contains {
-                    desiredFPS >= $0.minFrameRate && desiredFPS <= $0.maxFrameRate
-                }
-
-                if !currentSupportsFPS {
-                    let desiredW: Int32 = Int32(resOption.longEdge)
-                    let desiredH: Int32 = Int32(resOption.shortEdge)
-                    var bestFormat: AVCaptureDevice.Format? = nil
-                    var bestFoV: Float = -1.0
+                if resOption == .openGate43 {
+                    // Open Gate 4:3 Full-Sensor Readout: pick highest-resolution unbinned 4:3 format supporting desiredFPS (up to 4032x3024 @ 30fps)
+                    if self.session.canSetSessionPreset(.inputPriority) {
+                        self.session.sessionPreset = .inputPriority
+                    } else if self.session.canSetSessionPreset(.photo) {
+                        self.session.sessionPreset = .photo
+                    }
+                    var bestOpenGate: AVCaptureDevice.Format? = nil
+                    var bestArea: Int32 = 0
+                    var bestIs10Bit = false
 
                     for format in device.formats {
                         guard !format.isVideoBinned else { continue }
                         let desc = format.formatDescription
                         let subType = CMFormatDescriptionGetMediaSubType(desc)
-                        guard subType == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
-                              subType == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange else {
-                            continue
-                        }
+                        let is10 = (subType == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+                                    subType == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange)
+                        let is8  = (subType == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+                                    subType == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+                        guard is10 || is8 else { continue }
+
                         let dims = CMVideoFormatDescriptionGetDimensions(desc)
-                        guard dims.width == desiredW && dims.height == desiredH else { continue }
-                        let supports60 = format.videoSupportedFrameRateRanges.contains {
+                        // Strictly 4:3 sensor aspect ratio (e.g. 4032x3024, 2880x2160, 1920x1440, 1440x1080)
+                        guard dims.width >= 1440 && abs(dims.width * 3 - dims.height * 4) <= 16 else { continue }
+                        let supportsFPS = format.videoSupportedFrameRateRanges.contains {
                             desiredFPS >= $0.minFrameRate && desiredFPS <= $0.maxFrameRate && $0.maxFrameRate <= 60.0
                         }
-                        if supports60 && format.videoFieldOfView >= bestFoV {
-                            bestFoV = format.videoFieldOfView
-                            bestFormat = format
+                        guard supportsFPS else { continue }
+                        let area = dims.width * dims.height
+                        if area > bestArea || (area == bestArea && is10 && !bestIs10Bit) {
+                            bestArea = area
+                            bestOpenGate = format
+                            bestIs10Bit = is10
                         }
                     }
 
-                    if let chosen = bestFormat {
+                    if let chosen = bestOpenGate {
+                        let d = CMVideoFormatDescriptionGetDimensions(chosen.formatDescription)
+                        self.activeOpenGateDims = (Int(d.width), Int(d.height))
                         do {
                             try device.lockForConfiguration()
                             device.activeFormat = chosen
                             device.unlockForConfiguration()
                         } catch {}
+                    }
+                } else {
+                    let targetPreset: AVCaptureSession.Preset
+                    switch resOption {
+                    case .uhd4k:      targetPreset = .hd4K3840x2160
+                    case .fhd1080:    targetPreset = .hd1920x1080
+                    case .hd720p:     targetPreset = .hd1280x720
+                    case .openGate43: targetPreset = .photo
+                    }
+                    if self.session.canSetSessionPreset(targetPreset) {
+                        self.session.sessionPreset = targetPreset
+                    } else if self.session.canSetSessionPreset(.hd1920x1080) {
+                        self.session.sessionPreset = .hd1920x1080
+                    }
+
+                    let currentSupportsFPS = device.activeFormat.videoSupportedFrameRateRanges.contains {
+                        desiredFPS >= $0.minFrameRate && desiredFPS <= $0.maxFrameRate
+                    }
+
+                    if !currentSupportsFPS {
+                        let desiredW: Int32 = Int32(resOption.longEdge)
+                        let desiredH: Int32 = Int32(resOption.shortEdge)
+                        var bestFormat: AVCaptureDevice.Format? = nil
+                        var bestFoV: Float = -1.0
+
+                        for format in device.formats {
+                            guard !format.isVideoBinned else { continue }
+                            let desc = format.formatDescription
+                            let subType = CMFormatDescriptionGetMediaSubType(desc)
+                            let is10 = (subType == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+                                        subType == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange)
+                            let is8  = (subType == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+                                        subType == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+                            guard is10 || is8 else { continue }
+                            let dims = CMVideoFormatDescriptionGetDimensions(desc)
+                            guard dims.width == desiredW && dims.height == desiredH else { continue }
+                            let supports60 = format.videoSupportedFrameRateRanges.contains {
+                                desiredFPS >= $0.minFrameRate && desiredFPS <= $0.maxFrameRate && $0.maxFrameRate <= 60.0
+                            }
+                            if supports60 && format.videoFieldOfView >= bestFoV {
+                                bestFoV = format.videoFieldOfView
+                                bestFormat = format
+                            }
+                        }
+
+                        if let chosen = bestFormat {
+                            do {
+                                try device.lockForConfiguration()
+                                device.activeFormat = chosen
+                                device.unlockForConfiguration()
+                            } catch {}
+                        }
                     }
                 }
             }
@@ -999,8 +1056,10 @@ public final class CameraCaptureService: NSObject, ObservableObject {
         let codecSnapshot = self.videoCodec
         let isLandscape = (self.currentVideoOrientation == .landscapeLeft || self.currentVideoOrientation == .landscapeRight)
 
-        let recWidth = isLandscape ? resSnapshot.longEdge : resSnapshot.shortEdge
-        let recHeight = isLandscape ? resSnapshot.shortEdge : resSnapshot.longEdge
+        let baseLong = (resSnapshot == .openGate43) ? self.activeOpenGateDims.longEdge : resSnapshot.longEdge
+        let baseShort = (resSnapshot == .openGate43) ? self.activeOpenGateDims.shortEdge : resSnapshot.shortEdge
+        let recWidth = isLandscape ? baseLong : baseShort
+        let recHeight = isLandscape ? baseShort : baseLong
 
         videoWriterQueue.async { [weak self] in
             guard let self = self else { return }
