@@ -599,9 +599,17 @@ public final class CameraCaptureService: NSObject, ObservableObject {
                             break
                         }
                     }
+                    // Cap max shutter exposure at 1/48s (24fps) or 1/60s (30/60fps) to prevent indoor sports motion smear
+                    if #available(iOS 12.0, *) {
+                        let minShutterDenom: Int32 = (fpsOption == .fps24) ? 48 : 60
+                        device.activeMaxExposureDuration = CMTimeMake(value: 1, timescale: minShutterDenom)
+                    }
                 } else {
                     device.activeVideoMinFrameDuration = .invalid
                     device.activeVideoMaxFrameDuration = .invalid
+                    if #available(iOS 12.0, *) {
+                        device.activeMaxExposureDuration = .invalid
+                    }
                 }
 
                 if manualFocus && device.isLockingFocusWithCustomLensPositionSupported {
@@ -1054,6 +1062,7 @@ public final class CameraCaptureService: NSObject, ObservableObject {
         let resSnapshot = self.videoResolution
         let fpsSnapshot = self.videoFrameRate
         let codecSnapshot = self.videoCodec
+        let colorSpaceSnapshot = self.activeParameters.outputColorSpace
         let isLandscape = (self.currentVideoOrientation == .landscapeLeft || self.currentVideoOrientation == .landscapeRight)
 
         let baseLong = (resSnapshot == .openGate43) ? self.activeOpenGateDims.longEdge : resSnapshot.longEdge
@@ -1076,10 +1085,33 @@ public final class CameraCaptureService: NSObject, ObservableObject {
             do {
                 let writer = try AVAssetWriter(outputURL: tempURL, fileType: .mov)
 
+                let colorProps: [String: Any]
+                switch colorSpaceSnapshot {
+                case .sRGB:
+                    colorProps = [
+                        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+                    ]
+                case .displayP3:
+                    colorProps = [
+                        AVVideoColorPrimariesKey: AVVideoColorPrimaries_P3_D65,
+                        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+                    ]
+                case .rec2020HLG:
+                    colorProps = [
+                        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+                        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
+                        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020
+                    ]
+                }
+
                 var videoSettings: [String: Any] = [
                     AVVideoCodecKey: codecSnapshot.avCodecType,
                     AVVideoWidthKey: recWidth,
-                    AVVideoHeightKey: recHeight
+                    AVVideoHeightKey: recHeight,
+                    AVVideoColorPropertiesKey: colorProps
                 ]
                 if codecSnapshot != .proRes422 {
                     var compProps: [String: Any] = [

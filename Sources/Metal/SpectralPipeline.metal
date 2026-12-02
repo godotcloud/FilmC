@@ -536,10 +536,13 @@ kernel void kernel_fused_realtime_darkroom(
     float shTR   = u.cinemaSplitTone.y;
     float hlGold = u.cinemaSplitTone.z;
 
+    // Skin-tone protection in warm midtones (when Red dye exposure exceeds Blue) so faces stay natural under cool presets
+    float skinMask = clamp((netNegD.z - netNegD.x) * 2.2f, 0.0f, 0.55f);
+    float effShWeight = shWeight * (1.0f - skinMask);
     float3 zoneLogPrintShift = float3(
-        shWeight * (0.18f * shTR + 0.06f * shGM) - hlWeight * (0.12f * hlGold),
-        shWeight * (-0.20f * shGM + 0.03f * shTR) + hlWeight * (0.04f * hlGold),
-        shWeight * (-0.16f * shTR + 0.08f * shGM) + hlWeight * (0.16f * hlGold)
+        effShWeight * (0.18f * shTR + 0.06f * shGM) - hlWeight * (0.12f * hlGold),
+        effShWeight * (-0.20f * shGM + 0.03f * shTR) + hlWeight * (0.04f * hlGold),
+        effShWeight * (-0.16f * shTR + 0.08f * shGM) + hlWeight * (0.16f * hlGold)
     );
 
     float3 netPrintOrScanDensity = float3(0.0f);
@@ -562,15 +565,15 @@ kernel void kernel_fused_realtime_darkroom(
         float3 spanP = max(u.printDmaxRGB.rgb - u.printDminRGB.rgb, float3(1.9f));
         float meanPrtG = (u.printGammaRGB.r + u.printGammaRGB.g + u.printGammaRGB.b) * 0.333333f;
         float baseSlope = 2.92f * pow(clamp(meanPrtG / 2.42f, 0.75f, 1.45f), 0.50f) * u.printGamma;
-        float3 pSlope = float3(baseSlope * 1.02f, baseSlope * 1.00f, baseSlope * 0.97f);
+        float3 pSlope = float3(baseSlope * 1.01f, baseSlope * 1.00f, baseSlope * 0.99f);
         if (u.isReversalOrMono == 2) {
             float vcMultiplier = 0.58f + 0.20f * u.bwMultigradeGrade;
             pSlope = float3(baseSlope * vcMultiplier);
         }
 
         float3 xP = logPrintE + 0.7447f - 0.115f;
-        const float3 paperToeSoft  = float3(0.17f, 0.20f, 0.25f);
-        const float3 paperShldSoft = float3(0.17f, 0.18f, 0.20f);
+        const float3 paperToeSoft  = float3(0.18f, 0.19f, 0.205f);
+        const float3 paperShldSoft = float3(0.17f, 0.18f, 0.195f);
         float3 paperAsym;
         for (int i = 0; i < 3; ++i) {
             paperAsym[i] = (xP[i] < 0.0f)
@@ -974,10 +977,13 @@ kernel void kernel_enlarger_print_and_grain(
     float shTR   = u.cinemaSplitTone.y;
     float hlGold = u.cinemaSplitTone.z;
 
+    // Skin-tone protection in warm midtones (when Red dye exposure exceeds Blue) so faces stay natural under cool presets
+    float skinMask = clamp((netNegD.z - netNegD.x) * 2.2f, 0.0f, 0.55f);
+    float effShWeight = shWeight * (1.0f - skinMask);
     float3 zoneLogPrintShift = float3(
-        shWeight * (0.18f * shTR + 0.06f * shGM) - hlWeight * (0.12f * hlGold),
-        shWeight * (-0.20f * shGM + 0.03f * shTR) + hlWeight * (0.04f * hlGold),
-        shWeight * (-0.16f * shTR + 0.08f * shGM) + hlWeight * (0.16f * hlGold)
+        effShWeight * (0.18f * shTR + 0.06f * shGM) - hlWeight * (0.12f * hlGold),
+        effShWeight * (-0.20f * shGM + 0.03f * shTR) + hlWeight * (0.04f * hlGold),
+        effShWeight * (-0.16f * shTR + 0.08f * shGM) + hlWeight * (0.16f * hlGold)
     );
 
     if (isReversal) {
@@ -998,15 +1004,15 @@ kernel void kernel_enlarger_print_and_grain(
         float3 spanP = max(u.printDmaxRGB.rgb - u.printDminRGB.rgb, float3(1.9f));
         float meanPrtG = (u.printGammaRGB.r + u.printGammaRGB.g + u.printGammaRGB.b) * 0.333333f;
         float baseSlope = 2.92f * pow(clamp(meanPrtG / 2.42f, 0.75f, 1.45f), 0.50f) * u.printGamma;
-        float3 pSlope = float3(baseSlope * 1.02f, baseSlope * 1.00f, baseSlope * 0.97f);
+        float3 pSlope = float3(baseSlope * 1.01f, baseSlope * 1.00f, baseSlope * 0.99f);
         if (u.isReversalOrMono == 2) {
             float vcMultiplier = 0.58f + 0.20f * u.bwMultigradeGrade;
             pSlope = float3(baseSlope * vcMultiplier);
         }
 
         float3 xP = logPrintE + 0.7447f - 0.115f;
-        const float3 paperToeSoft  = float3(0.17f, 0.20f, 0.25f);
-        const float3 paperShldSoft = float3(0.17f, 0.18f, 0.20f);
+        const float3 paperToeSoft  = float3(0.18f, 0.19f, 0.205f);
+        const float3 paperShldSoft = float3(0.17f, 0.18f, 0.195f);
         float3 paperAsym;
         for (int i = 0; i < 3; ++i) {
             paperAsym[i] = (xP[i] < 0.0f)
