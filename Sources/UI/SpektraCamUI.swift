@@ -85,6 +85,7 @@ public struct MetalFilmViewfinder: UIViewRepresentable {
             let framePTS = snapshot.pts
             let serviceRef = self.cameraService
 
+            let assistMask: Int32 = (cameraService.focusPeakingEnabled ? 1 : 0) | (cameraService.zebraAssistEnabled ? 2 : 0)
             let didRender = renderer.renderViewfinderDrawable(
                 pixelBuffer: pb,
                 params: liveParams,
@@ -93,6 +94,7 @@ public struct MetalFilmViewfinder: UIViewRepresentable {
                 recordingPixelBuffer: recTarget?.pixelBuffer,
                 recordBakedFilm: recTarget?.bakeFilm ?? true,
                 maxWorkLongEdge: workEdge,
+                viewfinderAssistMask: assistMask,
                 onRecordingFrameCompleted: recTarget.map { validRec in
                     return {
                         serviceRef.appendRecordedVideoFrame(validRec.pixelBuffer, pts: framePTS)
@@ -252,9 +254,12 @@ public struct SpektraCamMainView: View {
     @State private var selectedTab: DarkroomInspectorTab = .exposure
     @State private var showDarkroomDrawer: Bool = true
 
-    // Tap-to-Focus Reticle Animation State
+    // Tap-to-Focus & Split AE Metering Reticle State
     @State private var focusReticlePoint: CGPoint? = nil
     @State private var showFocusReticle: Bool = false
+    @State private var aeReticlePoint: CGPoint? = nil
+    @State private var showAEReticle: Bool = false
+    @State private var dragStartEV: Float? = nil
 
     public init() {}
 
@@ -409,14 +414,26 @@ public struct SpektraCamMainView: View {
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                let dy = value.translation.height
+                                if abs(dy) > 12 {
+                                    if dragStartEV == nil {
+                                        dragStartEV = cameraService.exposureBiasEV
+                                    }
+                                    if let baseEV = dragStartEV {
+                                        let deltaEV = Float(-dy / 90.0)
+                                        cameraService.setExposureBiasEV(baseEV + deltaEV)
+                                    }
+                                }
+                            }
                             .onEnded { value in
+                                if dragStartEV != nil {
+                                    dragStartEV = nil
+                                    return
+                                }
                                 let loc = value.location
                                 let clampedX = max(24.0, min(vfWidth - 24.0, loc.x))
                                 let clampedY = max(24.0, min(vfHeight - 24.0, loc.y))
-                                focusReticlePoint = CGPoint(x: clampedX, y: clampedY)
-                                withAnimation(.spring(response: 0.22, dampingFraction: 0.68)) {
-                                    showFocusReticle = true
-                                }
                                 let nx = clampedX / max(vfWidth, 1.0)
                                 let ny = clampedY / max(vfHeight, 1.0)
                                 let devicePt: CGPoint
@@ -428,25 +445,100 @@ public struct SpektraCamMainView: View {
                                 default:
                                     devicePt = CGPoint(x: ny, y: 1.0 - nx)
                                 }
-                                cameraService.focusAndExpose(at: devicePt)
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-                                    withAnimation(.easeOut(duration: 0.25)) {
-                                        showFocusReticle = false
+
+                                if cameraService.splitAEAFEnabled {
+                                    // Alternate tap or explicit split: tap sets AF Box, long/second tap sets AE Circle
+                                    if !showFocusReticle || showAEReticle {
+                                        focusReticlePoint = CGPoint(x: clampedX, y: clampedY)
+                                        withAnimation(.spring(response: 0.22, dampingFraction: 0.68)) {
+                                            showFocusReticle = true
+                                        }
+                                        cameraService.setFocusOnly(at: devicePt)
+                                    } else {
+                                        aeReticlePoint = CGPoint(x: clampedX, y: clampedY)
+                                        withAnimation(.spring(response: 0.22, dampingFraction: 0.68)) {
+                                            showAEReticle = true
+                                        }
+                                        cameraService.setExposeOnly(at: devicePt)
+                                    }
+                                } else {
+                                    focusReticlePoint = CGPoint(x: clampedX, y: clampedY)
+                                    withAnimation(.spring(response: 0.22, dampingFraction: 0.68)) {
+                                        showFocusReticle = true
+                                        showAEReticle = false
+                                    }
+                                    cameraService.focusAndExpose(at: devicePt)
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                                        if !cameraService.splitAEAFEnabled {
+                                            withAnimation(.easeOut(duration: 0.25)) {
+                                                showFocusReticle = false
+                                            }
+                                        }
                                     }
                                 }
                             }
                     )
+
+                // Top Live Cinema Telemetry Bar (ISO · Shutter · EV · Focus)
+                HStack(spacing: 8) {
+                    Text(String(format: "ISO %.0f", cameraService.liveISO))
+                    Text("·")
+                    Text("1/\(cameraService.liveShutterDenominator)s")
+                    Text("·")
+                    Text(String(format: "EV %+.1f", cameraService.exposureBiasEV))
+                    Text("·")
+                    Text(cameraService.isManualFocusMode
+                         ? String(format: "MF %.2f", cameraService.manualFocusLensPosition)
+                         : String(format: "AF %.2f", cameraService.liveLensPosition))
+                    if cameraService.exposureMode != .auto {
+                        Text(cameraService.exposureMode.rawValue)
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.cyan)
+                            .cornerRadius(3)
+                    }
+                    Spacer()
+                    if cameraService.isCaptureModeVideo {
+                        Text(cameraService.recordAudioEnabled ? "MIC ON" : "MUTE")
+                            .foregroundColor(cameraService.recordAudioEnabled ? .green : .red)
+                    }
+                }
+                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                .foregroundColor(.white.opacity(0.92))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.55))
+                .cornerRadius(6)
+                .padding(8)
 
                 if showFocusReticle, let pt = focusReticlePoint {
                     ZStack {
                         RoundedRectangle(cornerRadius: 4)
                             .stroke(Color.yellow, lineWidth: 1.8)
                             .frame(width: 58, height: 58)
+                        Text("AF")
+                            .font(.system(size: 8, weight: .bold, design: .monospaced))
+                            .foregroundColor(.yellow)
+                            .offset(y: -36)
                         Circle()
                             .fill(Color.yellow)
                             .frame(width: 5, height: 5)
                     }
                     .position(x: pt.x, y: pt.y)
+                }
+
+                if showAEReticle, let aePt = aeReticlePoint {
+                    ZStack {
+                        Circle()
+                            .stroke(Color.cyan, lineWidth: 1.8)
+                            .frame(width: 52, height: 52)
+                        Text("AE")
+                            .font(.system(size: 8, weight: .bold, design: .monospaced))
+                            .foregroundColor(.cyan)
+                            .offset(y: -33)
+                    }
+                    .position(x: aePt.x, y: aePt.y)
                 }
             }
 
@@ -482,50 +574,110 @@ public struct SpektraCamMainView: View {
                     .padding(.horizontal, 8)
                 }
 
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     lensSelectorPill
                     Spacer(minLength: 2)
 
-                    Button {
-                        if cameraService.isManualFocusMode {
-                            cameraService.resetToContinuousAutoFocus()
-                        } else {
-                            cameraService.setManualFocusLensPosition(cameraService.manualFocusLensPosition)
-                        }
-                    } label: {
-                        Text(cameraService.isManualFocusMode ? String(format: "MF %.2f", cameraService.manualFocusLensPosition) : "AF-C")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundColor(cameraService.isManualFocusMode ? .black : .yellow)
-                            .lineLimit(1)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 5)
-                            .background(cameraService.isManualFocusMode ? Color.yellow : Color.black.opacity(0.68))
-                            .cornerRadius(12)
-                    }
-                    .buttonStyle(.plain)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            Button {
+                                cameraService.focusPeakingEnabled.toggle()
+                            } label: {
+                                Text("PEAK")
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundColor(cameraService.focusPeakingEnabled ? .black : .green)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 5)
+                                    .background(cameraService.focusPeakingEnabled ? Color.green : Color.black.opacity(0.68))
+                                    .cornerRadius(10)
+                            }
+                            .buttonStyle(.plain)
 
-                    Button {
-                        let currentNeg = params.negativeStockID
-                        let currentPrt = params.printStockID
-                        var fresh = FilmSimulationParameters()
-                        fresh.negativeStockID = currentNeg
-                        fresh.printStockID = currentPrt
-                        fresh.lensFocalLengthMM = cameraService.activeLens.nominalFocalMM
-                        activeRecipeID = "standard_lab_neutral"
-                        params = fresh
-                        cameraService.activeParameters = fresh
-                        cameraService.resetToContinuousAutoFocus()
-                    } label: {
-                        Text("RESET")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundColor(.white)
-                            .lineLimit(1)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(Color.black.opacity(0.68))
-                            .cornerRadius(12)
+                            Button {
+                                cameraService.zebraAssistEnabled.toggle()
+                            } label: {
+                                Text("ZEBRA")
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundColor(cameraService.zebraAssistEnabled ? .black : .red)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 5)
+                                    .background(cameraService.zebraAssistEnabled ? Color.red : Color.black.opacity(0.68))
+                                    .cornerRadius(10)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                cameraService.toggleExposureLock()
+                            } label: {
+                                Text(cameraService.exposureMode == .locked ? "AE-L" : "AE")
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundColor(cameraService.exposureMode != .auto ? .black : .cyan)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 5)
+                                    .background(cameraService.exposureMode != .auto ? Color.cyan : Color.black.opacity(0.68))
+                                    .cornerRadius(10)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                cameraService.splitAEAFEnabled.toggle()
+                                if !cameraService.splitAEAFEnabled {
+                                    showAEReticle = false
+                                    showFocusReticle = false
+                                }
+                            } label: {
+                                Text("SPLIT")
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundColor(cameraService.splitAEAFEnabled ? .black : .white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 5)
+                                    .background(cameraService.splitAEAFEnabled ? Color.cyan : Color.black.opacity(0.68))
+                                    .cornerRadius(10)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                if cameraService.isManualFocusMode {
+                                    cameraService.resetToContinuousAutoFocus()
+                                } else {
+                                    cameraService.setManualFocusLensPosition(cameraService.manualFocusLensPosition)
+                                }
+                            } label: {
+                                Text(cameraService.isManualFocusMode ? String(format: "MF %.2f", cameraService.manualFocusLensPosition) : "AF-C")
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundColor(cameraService.isManualFocusMode ? .black : .yellow)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 5)
+                                    .background(cameraService.isManualFocusMode ? Color.yellow : Color.black.opacity(0.68))
+                                    .cornerRadius(10)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                let currentNeg = params.negativeStockID
+                                let currentPrt = params.printStockID
+                                var fresh = FilmSimulationParameters()
+                                fresh.negativeStockID = currentNeg
+                                fresh.printStockID = currentPrt
+                                fresh.lensFocalLengthMM = cameraService.activeLens.nominalFocalMM
+                                activeRecipeID = "standard_lab_neutral"
+                                params = fresh
+                                cameraService.activeParameters = fresh
+                                cameraService.resetToContinuousAutoFocus()
+                                cameraService.resetToAutoExposure()
+                            } label: {
+                                Text("RST")
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 5)
+                                    .background(Color.black.opacity(0.68))
+                                    .cornerRadius(10)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
                 .padding(.horizontal, 8)
                 .padding(.bottom, 8)
@@ -661,6 +813,96 @@ public struct SpektraCamMainView: View {
                                 unit: ""
                             )
                         }
+
+                        // Industrial Hardware Exposure Mode (AE / AE-L / Manual ISO + Shutter)
+                        HStack(spacing: 6) {
+                            Text("Exposure")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundColor(.white)
+                            Spacer()
+                            ForEach(ExposureControlMode.allCases) { mode in
+                                Button {
+                                    switch mode {
+                                    case .auto:
+                                        cameraService.resetToAutoExposure()
+                                    case .locked:
+                                        if cameraService.exposureMode != .locked {
+                                            cameraService.toggleExposureLock()
+                                        }
+                                    case .manual:
+                                        cameraService.setManualExposure(
+                                            iso: cameraService.liveISO,
+                                            shutterDenominator: cameraService.liveShutterDenominator
+                                        )
+                                    }
+                                } label: {
+                                    Text(mode.rawValue)
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .foregroundColor(cameraService.exposureMode == mode ? .black : .cyan)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(cameraService.exposureMode == mode ? Color.cyan : Color(white: 0.22))
+                                        .cornerRadius(6)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        if cameraService.exposureMode == .manual {
+                            paramSlider(
+                                title: "Hardware ISO",
+                                value: Binding(
+                                    get: { cameraService.manualISO },
+                                    set: { newISO in
+                                        cameraService.setManualExposure(iso: newISO, shutterDenominator: cameraService.manualShutterDenominator)
+                                    }
+                                ),
+                                range: cameraService.minSupportedISO...max(cameraService.minSupportedISO + 10, cameraService.maxSupportedISO),
+                                unit: "ISO"
+                            )
+                            HStack(spacing: 6) {
+                                Text("Shutter")
+                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                    .foregroundColor(.white)
+                                Spacer()
+                                Picker("Shutter", selection: Binding(
+                                    get: { cameraService.manualShutterDenominator },
+                                    set: { newDenom in
+                                        cameraService.setManualExposure(iso: cameraService.manualISO, shutterDenominator: newDenom)
+                                    }
+                                )) {
+                                    ForEach([24, 30, 48, 50, 60, 100, 120, 250, 500, 1000, 2000], id: \.self) { d in
+                                        Text("1/\(d)s").tag(d)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+
+                                Button {
+                                    let target180 = cameraService.videoFrameRate.rawValue * 2
+                                    cameraService.setManualExposure(iso: cameraService.manualISO, shutterDenominator: target180)
+                                } label: {
+                                    Text("180°")
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .foregroundColor(.black)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 4)
+                                        .background(Color.cyan)
+                                        .cornerRadius(6)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        } else {
+                            paramSlider(
+                                title: "Hardware EV Bias",
+                                value: Binding(
+                                    get: { cameraService.exposureBiasEV },
+                                    set: { newEV in cameraService.setExposureBiasEV(newEV) }
+                                ),
+                                range: -3.0...3.0,
+                                unit: "EV"
+                            )
+                        }
+
                         Toggle("12MP Apple ProRAW / DNG", isOn: $params.captureProRAW12MP)
                             .font(.system(size: 11, design: .monospaced))
                         Toggle("Auto WB & Exposure (RAW)", isOn: $params.autoWhiteBalanceAndExposure)
@@ -797,6 +1039,20 @@ public struct SpektraCamMainView: View {
                                 }
                             }
                             .pickerStyle(.menu)
+                            .disabled(cameraService.isRecordingVideo)
+
+                            Button {
+                                cameraService.recordAudioEnabled.toggle()
+                            } label: {
+                                Text(cameraService.recordAudioEnabled ? "MIC ON" : "MUTE")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(cameraService.recordAudioEnabled ? .black : .white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(cameraService.recordAudioEnabled ? Color.green : Color(white: 0.25))
+                                    .cornerRadius(6)
+                            }
+                            .buttonStyle(.plain)
                             .disabled(cameraService.isRecordingVideo)
                         }
                         .font(.system(size: 10, weight: .bold, design: .monospaced))

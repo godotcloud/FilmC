@@ -133,6 +133,14 @@ public enum VideoCodecSelection: String, CaseIterable, Identifiable, Equatable {
     }
 }
 
+public enum ExposureControlMode: String, CaseIterable, Identifiable, Equatable {
+    case auto   = "AE"
+    case locked = "AE-L"
+    case manual = "M"
+
+    public var id: String { rawValue }
+}
+
 public final class CameraCaptureService: NSObject, ObservableObject {
     @Published public var activeLens: iPhone13ProMaxLens = .wide26mm
     @Published public var isRecordingVideo: Bool = false
@@ -186,19 +194,42 @@ public final class CameraCaptureService: NSObject, ObservableObject {
     @Published public var activePixelFormatIs10Bit: Bool = false
     private var activeOpenGateDims: (longEdge: Int, shortEdge: Int) = (2880, 2160)
 
-    // MARK: - Hardware Focus State (`AF-C` / Tap-to-Focus / Voice-Coil `MF` 0.00–1.00)
+    // MARK: - Industrial Hardware Focus, Exposure & Audio State
     @Published public var isManualFocusMode: Bool = false
     @Published public var manualFocusLensPosition: Float = 0.65
+    @Published public var focusPeakingEnabled: Bool = false
+    @Published public var zebraAssistEnabled: Bool = false
+    @Published public var splitAEAFEnabled: Bool = false
+
+    @Published public var exposureMode: ExposureControlMode = .auto
+    @Published public var exposureBiasEV: Float = 0.0
+    @Published public var manualISO: Float = 100.0
+    @Published public var manualShutterDenominator: Int = 60
+    @Published public var minSupportedISO: Float = 32.0
+    @Published public var maxSupportedISO: Float = 3200.0
+
+    // Live Hardware Telemetry (~10 Hz)
+    @Published public var liveISO: Float = 100.0
+    @Published public var liveShutterDenominator: Int = 60
+    @Published public var liveLensPosition: Float = 0.50
+
+    // Synchronized Audio Recording
+    @Published public var recordAudioEnabled: Bool = true
+    @Published public var audioPermissionGranted: Bool = false
 
     public let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "com.spektracam.sessionQueue", qos: .userInitiated)
     private let videoProcessingQueue = DispatchQueue(label: "com.spektracam.videoProcessingQueue", qos: .userInteractive)
+    private let audioProcessingQueue = DispatchQueue(label: "com.spektracam.audioProcessingQueue", qos: .userInteractive)
     private let videoWriterQueue = DispatchQueue(label: "com.spektracam.videoWriterQueue", qos: .userInteractive)
     private let photoRenderQueue = DispatchQueue(label: "com.spektracam.photoRenderQueue", qos: .userInitiated)
 
     private var videoDeviceInput: AVCaptureDeviceInput?
+    private var audioDeviceInput: AVCaptureDeviceInput?
     private let photoOutput = AVCapturePhotoOutput()
     private let videoDataOutput = AVCaptureVideoDataOutput()
+    private let audioDataOutput = AVCaptureAudioDataOutput()
+    private var lastTelemetryUpdateTime: CFTimeInterval = 0
     private var isSessionConfigured = false
 
     private let frameLock = NSLock()
@@ -247,6 +278,7 @@ public final class CameraCaptureService: NSObject, ObservableObject {
     private let writerLock = NSLock()
     private var assetWriter: AVAssetWriter?
     private var assetWriterVideoInput: AVAssetWriterInput?
+    private var assetWriterAudioInput: AVAssetWriterInput?
     private var assetWriterPixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var isWriterActive: Bool = false
     private var hasStartedWritingSession: Bool = false
@@ -298,7 +330,42 @@ public final class CameraCaptureService: NSObject, ObservableObject {
             }
         }
 
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            DispatchQueue.main.async { self.audioPermissionGranted = true }
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                DispatchQueue.main.async { self?.audioPermissionGranted = granted }
+                if granted {
+                    self?.sessionQueue.async {
+                        self?.attachAudioInputAndOutputIfNeeded()
+                    }
+                }
+            }
+        default:
+            DispatchQueue.main.async { self.audioPermissionGranted = false }
+        }
+
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { _ in }
+    }
+
+    private func attachAudioInputAndOutputIfNeeded() {
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
+        session.beginConfiguration()
+        if audioDeviceInput == nil,
+           let mic = AVCaptureDevice.default(for: .audio),
+           let micInput = try? AVCaptureDeviceInput(device: mic),
+           session.canAddInput(micInput) {
+            session.addInput(micInput)
+            self.audioDeviceInput = micInput
+        }
+        if !session.outputs.contains(audioDataOutput) {
+            audioDataOutput.setSampleBufferDelegate(self, queue: audioProcessingQueue)
+            if session.canAddOutput(audioDataOutput) {
+                session.addOutput(audioDataOutput)
+            }
+        }
+        session.commitConfiguration()
     }
 
     private func configureSession(for lens: iPhone13ProMaxLens) {
@@ -413,8 +480,35 @@ public final class CameraCaptureService: NSObject, ObservableObject {
             photoConn.videoOrientation = targetOrientation
         }
 
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+            if self.audioDeviceInput == nil,
+               let mic = AVCaptureDevice.default(for: .audio),
+               let micInput = try? AVCaptureDeviceInput(device: mic),
+               session.canAddInput(micInput) {
+                session.addInput(micInput)
+                self.audioDeviceInput = micInput
+            }
+            if !session.outputs.contains(self.audioDataOutput) {
+                self.audioDataOutput.setSampleBufferDelegate(self, queue: self.audioProcessingQueue)
+                if session.canAddOutput(self.audioDataOutput) {
+                    session.addOutput(self.audioDataOutput)
+                }
+            }
+            let audioSession = AVAudioSession.sharedInstance()
+            try? audioSession.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker, .allowBluetooth])
+            try? audioSession.setActive(true)
+        }
+
         session.commitConfiguration()
         isSessionConfigured = true
+
+        let minISO = cameraDevice.activeFormat.minISO
+        let maxISO = cameraDevice.activeFormat.maxISO
+        DispatchQueue.main.async {
+            self.minSupportedISO = minISO
+            self.maxSupportedISO = maxISO
+            self.manualISO = min(max(cameraDevice.iso, minISO), maxISO)
+        }
 
         if self.isCaptureModeVideo {
             applyActiveFormatForModeAndFrameRate()
@@ -763,6 +857,152 @@ public final class CameraCaptureService: NSObject, ObservableObject {
                 DispatchQueue.main.async {
                     self.manualFocusLensPosition = currentPos
                     self.statusBannerText = "Continuous AutoFocus (AF-C) Active"
+                }
+            } catch {}
+        }
+    }
+
+    public func setFocusOnly(at devicePoint: CGPoint) {
+        let clampedPoint = CGPoint(x: max(0.02, min(0.98, devicePoint.x)), y: max(0.02, min(0.98, devicePoint.y)))
+        sessionQueue.async { [weak self] in
+            guard let self = self, let device = self.videoDeviceInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = clampedPoint
+                }
+                if device.isFocusModeSupported(.autoFocus) {
+                    device.focusMode = .autoFocus
+                } else if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                device.unlockForConfiguration()
+                let currentPos = device.lensPosition
+                DispatchQueue.main.async {
+                    self.isManualFocusMode = false
+                    self.manualFocusLensPosition = currentPos
+                    self.statusBannerText = String(format: "AF Spot (%.0f%%, %.0f%%)", clampedPoint.x * 100.0, clampedPoint.y * 100.0)
+                }
+            } catch {}
+        }
+    }
+
+    public func setExposeOnly(at devicePoint: CGPoint) {
+        let clampedPoint = CGPoint(x: max(0.02, min(0.98, devicePoint.x)), y: max(0.02, min(0.98, devicePoint.y)))
+        sessionQueue.async { [weak self] in
+            guard let self = self, let device = self.videoDeviceInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = clampedPoint
+                }
+                if device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+                device.unlockForConfiguration()
+                DispatchQueue.main.async {
+                    self.exposureMode = .auto
+                    self.statusBannerText = String(format: "AE Spot Meter (%.0f%%, %.0f%%)", clampedPoint.x * 100.0, clampedPoint.y * 100.0)
+                }
+            } catch {}
+        }
+    }
+
+    public func setExposureBiasEV(_ ev: Float) {
+        let clamped = max(-3.0, min(3.0, ev))
+        DispatchQueue.main.async {
+            self.exposureBiasEV = clamped
+        }
+        sessionQueue.async { [weak self] in
+            guard let self = self, let device = self.videoDeviceInput?.device else { return }
+            let deviceClamped = max(device.minExposureTargetBias, min(device.maxExposureTargetBias, clamped))
+            do {
+                try device.lockForConfiguration()
+                device.setExposureTargetBias(deviceClamped, completionHandler: nil)
+                device.unlockForConfiguration()
+            } catch {}
+        }
+    }
+
+    public func toggleExposureLock() {
+        let nextMode: ExposureControlMode = (exposureMode == .locked) ? .auto : .locked
+        DispatchQueue.main.async {
+            self.exposureMode = nextMode
+        }
+        sessionQueue.async { [weak self] in
+            guard let self = self, let device = self.videoDeviceInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+                if nextMode == .locked && device.isExposureModeSupported(.locked) {
+                    device.exposureMode = .locked
+                } else if device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+                device.unlockForConfiguration()
+                let isoVal = device.iso
+                let durSec = max(CMTimeGetSeconds(device.exposureDuration), 1e-5)
+                let denom = max(1, Int((1.0 / durSec).rounded()))
+                DispatchQueue.main.async {
+                    self.manualISO = isoVal
+                    self.manualShutterDenominator = denom
+                    self.statusBannerText = (nextMode == .locked)
+                        ? String(format: "AE Locked · ISO %.0f · 1/%ds", isoVal, denom)
+                        : "Auto Exposure (AE) Active"
+                }
+            } catch {}
+        }
+    }
+
+    public func setManualExposure(iso: Float, shutterDenominator: Int) {
+        let denom = max(24, min(4000, shutterDenominator))
+        DispatchQueue.main.async {
+            self.exposureMode = .manual
+            self.manualISO = iso
+            self.manualShutterDenominator = denom
+        }
+        sessionQueue.async { [weak self] in
+            guard let self = self, let device = self.videoDeviceInput?.device else { return }
+            let fmt = device.activeFormat
+            let clampedISO = max(fmt.minISO, min(fmt.maxISO, iso))
+            let rawDur = CMTimeMake(value: 1, timescale: Int32(denom))
+            let minDur = fmt.minExposureDuration
+            let maxDur = fmt.maxExposureDuration
+            var clampedDur = rawDur
+            if CMTimeCompare(clampedDur, minDur) < 0 { clampedDur = minDur }
+            if CMTimeCompare(clampedDur, maxDur) > 0 { clampedDur = maxDur }
+
+            do {
+                try device.lockForConfiguration()
+                if device.isExposureModeSupported(.custom) {
+                    device.setExposureModeCustom(duration: clampedDur, iso: clampedISO, completionHandler: nil)
+                }
+                device.unlockForConfiguration()
+                DispatchQueue.main.async {
+                    self.statusBannerText = String(format: "Manual Exp · ISO %.0f · 1/%ds", clampedISO, denom)
+                }
+            } catch {}
+        }
+    }
+
+    public func resetToAutoExposure() {
+        DispatchQueue.main.async {
+            self.exposureMode = .auto
+            self.exposureBiasEV = 0.0
+        }
+        sessionQueue.async { [weak self] in
+            guard let self = self, let device = self.videoDeviceInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
+                }
+                if device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+                device.setExposureTargetBias(0.0, completionHandler: nil)
+                device.unlockForConfiguration()
+                DispatchQueue.main.async {
+                    self.statusBannerText = "Auto Exposure (AE) Reset"
                 }
             } catch {}
         }
@@ -1146,18 +1386,35 @@ public final class CameraCaptureService: NSObject, ObservableObject {
                 }
                 writer.add(writerInput)
 
+                var audioInput: AVAssetWriterInput? = nil
+                if self.recordAudioEnabled && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+                    let audioSettings: [String: Any] = [
+                        AVFormatIDKey: kAudioFormatMPEG4AAC,
+                        AVSampleRateKey: 48_000,
+                        AVNumberOfChannelsKey: 2,
+                        AVEncoderBitRateKey: 192_000
+                    ]
+                    let aInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+                    aInput.expectsMediaDataInRealTime = true
+                    if writer.canAdd(aInput) {
+                        writer.add(aInput)
+                        audioInput = aInput
+                    }
+                }
+
                 guard writer.startWriting() else {
                     self.writerLock.unlock()
                     return
                 }
 
-                writer.startSession(atSourceTime: .zero)
-
+                // Defer `startSession(atSourceTime:)` until the first video frame PTS arrives so Video & Audio share exact master clock sync!
                 self.assetWriter = writer
                 self.assetWriterVideoInput = writerInput
+                self.assetWriterAudioInput = audioInput
                 self.assetWriterPixelBufferAdaptor = adaptor
-                self.hasStartedWritingSession = true
+                self.hasStartedWritingSession = false
                 self.lastAppendedPTS = .invalid
+                self.recordingFirstPTS = .invalid
                 self.lastDequeuedCameraFrameID = 0
                 self.fpsWindowStartTime = CACurrentMediaTime()
                 self.fpsWindowFrameCount = 0
@@ -1212,7 +1469,6 @@ public final class CameraCaptureService: NSObject, ObservableObject {
             guard let self = self else { return }
             self.writerLock.lock()
             guard self.isWriterActive,
-                  self.hasStartedWritingSession,
                   let writer = self.assetWriter,
                   writer.status == .writing,
                   let input = self.assetWriterVideoInput,
@@ -1223,19 +1479,18 @@ public final class CameraCaptureService: NSObject, ObservableObject {
             }
 
             let rawPTS = pts.isValid ? pts : CMTimeMakeWithSeconds(CACurrentMediaTime(), preferredTimescale: 600)
-            if !self.recordingFirstPTS.isValid {
+            if !self.hasStartedWritingSession {
+                writer.startSession(atSourceTime: rawPTS)
                 self.recordingFirstPTS = rawPTS
+                self.hasStartedWritingSession = true
             }
-            var relativePTS = CMTimeSubtract(rawPTS, self.recordingFirstPTS)
-            if relativePTS.seconds < 0 {
-                relativePTS = .zero
-            }
-            if self.lastAppendedPTS.isValid && CMTimeCompare(relativePTS, self.lastAppendedPTS) <= 0 {
-                relativePTS = CMTimeAdd(self.lastAppendedPTS, CMTimeMake(value: 1, timescale: 600))
+            var framePTS = rawPTS
+            if self.lastAppendedPTS.isValid && CMTimeCompare(framePTS, self.lastAppendedPTS) <= 0 {
+                framePTS = CMTimeAdd(self.lastAppendedPTS, CMTimeMake(value: 1, timescale: 600))
             }
 
-            adaptor.append(pixelBuffer, withPresentationTime: relativePTS)
-            self.lastAppendedPTS = relativePTS
+            adaptor.append(pixelBuffer, withPresentationTime: framePTS)
+            self.lastAppendedPTS = framePTS
 
             self.fpsWindowFrameCount += 1
             let now = CACurrentMediaTime()
@@ -1270,6 +1525,7 @@ public final class CameraCaptureService: NSObject, ObservableObject {
                 return
             }
 
+            let audioInput = self.assetWriterAudioInput
             self.isWriterActive = false
             let hasFrames = self.lastAppendedPTS.isValid
             self.hasStartedWritingSession = false
@@ -1277,12 +1533,14 @@ public final class CameraCaptureService: NSObject, ObservableObject {
             self.recordingFirstPTS = .invalid
             self.assetWriter = nil
             self.assetWriterVideoInput = nil
+            self.assetWriterAudioInput = nil
             self.assetWriterPixelBufferAdaptor = nil
             self.writerLock.unlock()
 
             let outputURL = writer.outputURL
             if writer.status == .writing && hasFrames {
                 input.markAsFinished()
+                audioInput?.markAsFinished()
                 writer.finishWriting { [weak self] in
                     PHPhotoLibrary.shared().performChanges({
                         PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: outputURL)
@@ -1308,12 +1566,29 @@ public final class CameraCaptureService: NSObject, ObservableObject {
     }
 }
 
-extension CameraCaptureService: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate {
+extension CameraCaptureService: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate {
     public func captureOutput(
         _ output: AVCaptureOutput,
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
+        if output === audioDataOutput {
+            guard writerLock.try() else { return }
+            if isWriterActive,
+               hasStartedWritingSession,
+               let writer = assetWriter,
+               writer.status == .writing,
+               let audioIn = assetWriterAudioInput,
+               audioIn.isReadyForMoreMediaData {
+                let aPTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                if !recordingFirstPTS.isValid || CMTimeCompare(aPTS, recordingFirstPTS) >= 0 {
+                    audioIn.append(sampleBuffer)
+                }
+            }
+            writerLock.unlock()
+            return
+        }
+
         guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         frameLock.lock()
@@ -1321,6 +1596,20 @@ extension CameraCaptureService: AVCaptureVideoDataOutputSampleBufferDelegate, AV
         _latestPresentationTime = pts
         _latestFrameID &+= 1
         frameLock.unlock()
+
+        let now = CACurrentMediaTime()
+        if now - lastTelemetryUpdateTime >= 0.12, let device = videoDeviceInput?.device {
+            lastTelemetryUpdateTime = now
+            let isoVal = device.iso
+            let durSec = max(CMTimeGetSeconds(device.exposureDuration), 1e-5)
+            let denom = max(1, Int((1.0 / durSec).rounded()))
+            let lensPos = device.lensPosition
+            DispatchQueue.main.async {
+                self.liveISO = isoVal
+                self.liveShutterDenominator = denom
+                self.liveLensPosition = lensPos
+            }
+        }
     }
 
     public func photoOutput(

@@ -601,8 +601,8 @@ public struct MetalFilmUniforms {
 
     /// `x = shadowSplitGreenMagenta`, `y = shadowSplitTealRed`, `z = highlightWarmthGold`, `w = crossProcessAmount`
     public var cinemaSplitTone: SIMD4<Float>
-    /// `x = wideAngleDistortion`, `y = stepPrintTrail`, `z = isExtendedRaw (1.0/0.0)`, `w = reserved`
+    /// `x = wideAngleDistortion`, `y = stepPrintTrail`, `z = isExtendedRaw (1.0/0.0)`, `w = viewfinderAssistFlags (bit0=FocusPeaking, bit1=Zebra95%)`
     public var cinemaOpticsAndStep: SIMD4<Float>
-    /// `rgb = linear RAW Auto-WB & Auto-Exposure gain`, `w = 1.0`
+    /// `rgb = linear RAW Auto-WB & Auto-Exposure gain`, `w = zebraThreshold (0.95)`
     public var autoWBExposureRGB: SIMD4<Float>
 }

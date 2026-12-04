@@ -381,7 +381,8 @@ public final class MetalFilmRenderer {
         imageWidth: Int,
         isRealtimeFastMode: Bool = true,
         isExtendedRaw: Bool = false,
-        autoWBExposureRGB: SIMD3<Float> = SIMD3<Float>(1.0, 1.0, 1.0)
+        autoWBExposureRGB: SIMD3<Float> = SIMD3<Float>(1.0, 1.0, 1.0),
+        viewfinderAssistMask: Int32 = 0
     ) -> (
         uniforms: MetalFilmUniforms,
         sens: [SIMD4<Float>],
@@ -518,9 +519,9 @@ public final class MetalFilmRenderer {
                 params.wideAngleDistortion,
                 params.stepPrintTrail,
                 isExtendedRaw ? 1.0 : 0.0,
-                isRealtimeFastMode ? 1.0 : 0.0
+                Float(viewfinderAssistMask)
             ),
-            autoWBExposureRGB: SIMD4<Float>(autoWBExposureRGB.x, autoWBExposureRGB.y, autoWBExposureRGB.z, 1.0)
+            autoWBExposureRGB: SIMD4<Float>(autoWBExposureRGB.x, autoWBExposureRGB.y, autoWBExposureRGB.z, 0.945)
         )
 
         return (uniforms, tables.sens, tables.negDye, tables.prtSens, tables.prtDye)
@@ -543,6 +544,7 @@ public final class MetalFilmRenderer {
         recordingPixelBuffer: CVPixelBuffer? = nil,
         recordBakedFilm: Bool = true,
         maxWorkLongEdge: Int = 1920,
+        viewfinderAssistMask: Int32 = 0,
         onRecordingFrameCompleted: (() -> Void)? = nil
     ) -> Bool {
         guard let cache = textureCache,
@@ -618,7 +620,14 @@ public final class MetalFilmRenderer {
         let targetFilmW = (recMetalTex != nil && recordBakedFilm) ? recMetalTex!.width : dstW
         let targetFilmH = (recMetalTex != nil && recordBakedFilm) ? recMetalTex!.height : dstH
 
-        var pack = buildMetalUniformsAndTables(params: params, imageWidth: targetFilmW, isRealtimeFastMode: true)
+        // CRITICAL: Never bake peaking/zebra assists into validRecTex! Only enable assistMask when rendering directly to viewfinder.
+        let directViewfinderAssist: Int32 = (recMetalTex != nil && recordBakedFilm) ? 0 : viewfinderAssistMask
+        var pack = buildMetalUniformsAndTables(
+            params: params,
+            imageWidth: targetFilmW,
+            isRealtimeFastMode: true,
+            viewfinderAssistMask: directViewfinderAssist
+        )
         let tableBytes = 81 * MemoryLayout<SIMD4<Float>>.stride
         var is10BitFlag: Int32 = is10Bit ? 1 : 0
         let tgSize = MTLSize(width: 16, height: 16, depth: 1)
@@ -661,11 +670,13 @@ public final class MetalFilmRenderer {
             encoder.dispatchThreadgroups(recTGCount, threadsPerThreadgroup: tgSize)
             didEncodeRecording = true
 
-            // Blit recorded full-res film frame onto the viewfinder drawable
+            // Blit recorded full-res film frame onto the viewfinder drawable (with viewfinder-only peaking/zebra assists)
+            var blitAssistMask = viewfinderAssistMask
             let dstTGCount = MTLSize(width: (dstW + 15) / 16, height: (dstH + 15) / 16, depth: 1)
             encoder.setComputePipelineState(pipePresentOrRecordBGRA8)
             encoder.setTexture(validRecTex, index: 0)
             encoder.setTexture(outDrawableTex, index: 1)
+            encoder.setBytes(&blitAssistMask, length: MemoryLayout<Int32>.stride, index: 0)
             encoder.dispatchThreadgroups(dstTGCount, threadsPerThreadgroup: tgSize)
         } else {
             // Viewfinder Preview (or Clean Log recording with Live Film Viewfinder): Render directly into outDrawableTex!

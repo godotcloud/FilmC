@@ -670,6 +670,27 @@ kernel void kernel_fused_realtime_darkroom(
         }
     }
 
+    // Viewfinder-Only GPU Focus Peaking & Highlight Zebra Assist (NEVER enabled during file recording)
+    int assistMask = int(u.cinemaOpticsAndStep.w + 0.5f);
+    if ((assistMask & 2) != 0) {
+        float maxOut = max(max(encodedOut.r, encodedOut.g), encodedOut.b);
+        if (maxOut >= 0.945f) {
+            float stripe = float(((gid.x + gid.y) >> 2) & 1);
+            encodedOut = mix(encodedOut, float3(1.0f, 0.25f, 0.15f), stripe * 0.65f);
+        }
+    }
+    if ((assistMask & 1) != 0) {
+        float gX = lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV + float2(onePxUV.x, 0.0f), float2(0.0f), float2(1.0f))).r
+                 - lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV - float2(onePxUV.x, 0.0f), float2(0.0f), float2(1.0f))).r;
+        float gY = lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV + float2(0.0f, onePxUV.y), float2(0.0f), float2(1.0f))).r
+                 - lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV - float2(0.0f, onePxUV.y), float2(0.0f), float2(1.0f))).r;
+        float edgeMag = sqrt(gX * gX + gY * gY);
+        if (edgeMag > 0.075f) {
+            float peakAlpha = clamp((edgeMag - 0.075f) * 6.5f, 0.0f, 0.92f);
+            encodedOut = mix(encodedOut, float3(0.15f, 1.0f, 0.35f), peakAlpha);
+        }
+    }
+
     outTargetBGRA8.write(float4(encodedOut, 1.0f), gid);
 }
 
@@ -1103,6 +1124,7 @@ kernel void kernel_enlarger_print_and_grain(
 kernel void kernel_present_or_record_bgra8(
     texture2d<float, access::sample> inSourceTexture [[texture(0)]],
     texture2d<float, access::write> outTargetTexture [[texture(1)]],
+    constant int &assistMask [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
     uint dstW = outTargetTexture.get_width();
@@ -1139,5 +1161,26 @@ kernel void kernel_present_or_record_bgra8(
         inSourceTexture.sample(bilinearSampler, clamp(clampedUV + float2(-dUV.x,  dUV.y), float2(0.0f), float2(1.0f))).rgb +
         inSourceTexture.sample(bilinearSampler, clamp(clampedUV + float2( dUV.x,  dUV.y), float2(0.0f), float2(1.0f))).rgb
     );
+    if ((assistMask & 2) != 0) {
+        float maxOut = max(max(rgb.r, rgb.g), rgb.b);
+        if (maxOut >= 0.945f) {
+            float stripe = float(((gid.x + gid.y) >> 2) & 1);
+            rgb = mix(rgb, float3(1.0f, 0.25f, 0.15f), stripe * 0.65f);
+        }
+    }
+    if ((assistMask & 1) != 0) {
+        float2 pxUV = float2(1.0f / float(max(srcW, 1u)), 1.0f / float(max(srcH, 1u)));
+        float3 cR = inSourceTexture.sample(bilinearSampler, clamp(clampedUV + float2(pxUV.x, 0.0f), float2(0.0f), float2(1.0f))).rgb;
+        float3 cL = inSourceTexture.sample(bilinearSampler, clamp(clampedUV - float2(pxUV.x, 0.0f), float2(0.0f), float2(1.0f))).rgb;
+        float3 cU = inSourceTexture.sample(bilinearSampler, clamp(clampedUV + float2(0.0f, pxUV.y), float2(0.0f), float2(1.0f))).rgb;
+        float3 cD = inSourceTexture.sample(bilinearSampler, clamp(clampedUV - float2(0.0f, pxUV.y), float2(0.0f), float2(1.0f))).rgb;
+        float gX = dot(cR - cL, float3(0.299f, 0.587f, 0.114f));
+        float gY = dot(cU - cD, float3(0.299f, 0.587f, 0.114f));
+        float edgeMag = sqrt(gX * gX + gY * gY);
+        if (edgeMag > 0.085f) {
+            float peakAlpha = clamp((edgeMag - 0.085f) * 6.0f, 0.0f, 0.92f);
+            rgb = mix(rgb, float3(0.15f, 1.0f, 0.35f), peakAlpha);
+        }
+    }
     outTargetTexture.write(float4(rgb, 1.0f), gid);
 }
