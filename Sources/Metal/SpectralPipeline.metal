@@ -287,9 +287,9 @@ kernel void kernel_rt_halo_extract_horiz(
 
     float invW = 1.0f / float(max(width, 1u));
     // Map `bloomThreshold` (0.15..1.20) to true highlight linear threshold (`0.18..1.15`, default 0.72 -> 0.71 linear)
-    float cutoffLin = mix(0.18f, 1.15f, clamp((u.bloomThreshold - 0.15f) / 1.05f, 0.0f, 1.0f));
+    float cutoffLin = mix(0.22f, 1.25f, clamp((u.bloomThreshold - 0.15f) / 1.05f, 0.0f, 1.0f));
     float activeRadPx = needBloom ? max(u.bloomRadiusPx, u.halationRadiusPxRGB.x * 0.75f) : u.halationRadiusPxRGB.x;
-    float pyrRadPx = clamp(activeRadPx * 0.48f, 3.5f, 18.0f);
+    float pyrRadPx = clamp(activeRadPx * 0.52f, 4.0f, 20.0f);
     float stepUV = (pyrRadPx / 8.0f) * invW;
 
     float3 accum = float3(0.0f);
@@ -297,7 +297,8 @@ kernel void kernel_rt_halo_extract_horiz(
 
     for (int k = -8; k <= 8; ++k) {
         float fk = float(k) * (1.0f / 8.0f);
-        float w = exp(-2.0f * fk * fk);
+        // Smooth edge-zeroed Gaussian (exp(-4.5) = 0.011 at boundary -> zero hard ring artifacts!)
+        float w = exp(-4.5f * fk * fk);
         float2 sUV = clamp(uvCenter + float2(float(k) * stepUV, 0.0f), float2(0.0f), float2(1.0f));
 
         float yVal = lumaPlane.sample(linSampler, sUV).r;
@@ -308,9 +309,13 @@ kernel void kernel_rt_halo_extract_horiz(
         float hlKnee = max(peakLin - 0.54f, 0.0f) * (1.0f / 0.46f);
         float3 s = baseLin * (1.0f + 1.85f * pow(hlKnee, 1.85f)) * u.exposureScale;
 
+        // C1-continuous soft-knee highlight extraction (eliminates harsh threshold contour)
         float peak = max(max(s.r, s.g), s.b);
-        float hlGate = smoothstep(cutoffLin * 0.80f, cutoffLin * 1.18f + 0.06f, peak);
-        float3 brightExcess = max(s - float3(cutoffLin * 0.65f), float3(0.0f)) * hlGate;
+        float knee = max(cutoffLin * 0.55f, 0.08f);
+        float soft = clamp(peak - cutoffLin + knee, 0.0f, 2.0f * knee);
+        float softContrib = (soft * soft) / (4.0f * knee);
+        float excessMag = max(peak - cutoffLin, 0.0f) + softContrib * 0.65f;
+        float3 brightExcess = s * (excessMag / max(peak, 1e-4f));
 
         accum += brightExcess * w;
         wSum += w;
@@ -344,7 +349,7 @@ kernel void kernel_rt_halo_blur_vert(
     float invH = 1.0f / float(max(height, 1u));
 
     float activeRadPx = needBloom ? max(u.bloomRadiusPx, u.halationRadiusPxRGB.x * 0.75f) : u.halationRadiusPxRGB.x;
-    float pyrRadPx = clamp(activeRadPx * 0.48f, 3.5f, 18.0f);
+    float pyrRadPx = clamp(activeRadPx * 0.52f, 4.0f, 20.0f);
     float stepUV = (pyrRadPx / 8.0f) * invH;
 
     float3 accum = float3(0.0f);
@@ -352,7 +357,7 @@ kernel void kernel_rt_halo_blur_vert(
 
     for (int k = -8; k <= 8; ++k) {
         float fk = float(k) * (1.0f / 8.0f);
-        float w = exp(-2.0f * fk * fk);
+        float w = exp(-4.5f * fk * fk);
         float2 sUV = clamp(uvCenter + float2(0.0f, float(k) * stepUV), float2(0.0f), float2(1.0f));
         accum += inHaloHoriz.sample(linSampler, sUV).rgb * w;
         wSum += w;
@@ -464,10 +469,21 @@ kernel void kernel_fused_realtime_darkroom(
     bool needBloom = (u.bloomStrength > 1e-4f);
     float3 smoothBrightGlow = float3(0.0f);
     if (needHalation || needBloom) {
-        smoothBrightGlow = inHaloBlur.sample(bilinearSampler, sampleCenterUV).rgb;
-        float3 haloExcess = max(smoothBrightGlow - centerExp * 0.25f, float3(0.0f));
-        float3 halationSignal = needHalation ? (haloExcess * u.halationStrengthRGB.rgb * 2.80f) : float3(0.0f);
-        float3 bloomSignal = needBloom ? (smoothBrightGlow * u.bloomStrength * 1.10f) : float3(0.0f);
+        float2 skirtOff = float2(1.0f / float(max(inHaloBlur.get_width(), 1u)),
+                                 1.0f / float(max(inHaloBlur.get_height(), 1u))) * 3.5f;
+        float3 coreGlow = inHaloBlur.sample(bilinearSampler, sampleCenterUV).rgb;
+        float3 wideSkirt = 0.25f * (
+            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2( skirtOff.x,  skirtOff.y), float2(0.0f), float2(1.0f))).rgb +
+            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2(-skirtOff.x,  skirtOff.y), float2(0.0f), float2(1.0f))).rgb +
+            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2( skirtOff.x, -skirtOff.y), float2(0.0f), float2(1.0f))).rgb +
+            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2(-skirtOff.x, -skirtOff.y), float2(0.0f), float2(1.0f))).rgb
+        );
+        // Two-lobe optical scatter PSF: tight luminous core + wide silky exponential skirt
+        smoothBrightGlow = coreGlow * 0.45f + wideSkirt * 0.55f;
+        // Soft ratio attenuation instead of hard `max(glow - center*0.25, 0)` kink
+        float3 haloScatter = smoothBrightGlow * (1.0f / (1.0f + centerExp * 0.35f));
+        float3 halationSignal = needHalation ? (haloScatter * u.halationStrengthRGB.rgb * 1.35f) : float3(0.0f);
+        float3 bloomSignal = needBloom ? (smoothBrightGlow * u.bloomStrength * 0.58f) : float3(0.0f);
         centerExp = max(centerExp + halationSignal + bloomSignal, float3(1e-7f));
     }
 
@@ -632,13 +648,13 @@ kernel void kernel_fused_realtime_darkroom(
     // (In addition to pre-emulsion highlight expansion, optical diffusion filters scatter highlight photons
     // across neighbouring shadows/midtones on the image plane, producing a visible pearlescent mist glow!)
     if (needBloom) {
-        float3 mistVeil = smoothBrightGlow * (u.bloomStrength * 0.14f);
-        linearOut = linearOut + mistVeil * clamp(1.05f - linearOut, float3(0.12f), float3(0.90f));
+        float3 mistVeil = smoothBrightGlow * (u.bloomStrength * 0.085f);
+        linearOut = linearOut + mistVeil * clamp(1.0f - linearOut * 0.85f, float3(0.10f), float3(0.92f));
     }
     if (needHalation) {
         float glowLuma = dot(smoothBrightGlow, float3(0.299f, 0.587f, 0.114f));
-        float3 halationFringe = float3(glowLuma) * u.halationStrengthRGB.rgb * 0.22f;
-        linearOut = linearOut + halationFringe * clamp(1.05f - linearOut, float3(0.08f), float3(0.92f));
+        float3 halationFringe = float3(glowLuma) * u.halationStrengthRGB.rgb * 0.095f;
+        linearOut = linearOut + halationFringe * clamp(1.0f - linearOut * 0.85f, float3(0.08f), float3(0.92f));
     }
 
     // Helmholtz-Kohlrausch Subtractive CMY Print Dye Density Deepening:
@@ -813,9 +829,9 @@ kernel void kernel_halation_bloom_horizontal(
     float2 uvCenter = (float2(gid) + 0.5f) / float2(float(width), float(height));
     float invW = 1.0f / float(max(width, 1u));
 
-    float cutoffLin = mix(0.18f, 1.15f, clamp((u.bloomThreshold - 0.15f) / 1.05f, 0.0f, 1.0f));
+    float cutoffLin = mix(0.22f, 1.25f, clamp((u.bloomThreshold - 0.15f) / 1.05f, 0.0f, 1.0f));
     float activeRadPx = needBloom ? max(u.bloomRadiusPx, u.halationRadiusPxRGB.x * 0.75f) : u.halationRadiusPxRGB.x;
-    float effRadiusPx = clamp(activeRadPx * 1.15f, 6.0f, 42.0f);
+    float effRadiusPx = clamp(activeRadPx * 1.25f, 8.0f, 48.0f);
     float stepUV = (effRadiusPx / 16.0f) * invW;
 
     float3 accum = float3(0.0f);
@@ -823,13 +839,16 @@ kernel void kernel_halation_bloom_horizontal(
 
     for (int k = -16; k <= 16; ++k) {
         float fk = float(k) * (1.0f / 16.0f);
-        float w = exp(-2.0f * fk * fk);
+        float w = exp(-4.5f * fk * fk);
         float2 sampleUV = clamp(uvCenter + float2(float(k) * stepUV, 0.0f), float2(0.0f), float2(1.0f));
         float3 s = inExposure.sample(linSampler, sampleUV).rgb;
 
         float peak = max(max(s.r, s.g), s.b);
-        float hlGate = smoothstep(cutoffLin * 0.80f, cutoffLin * 1.18f + 0.06f, peak);
-        float3 brightExcess = max(s - float3(cutoffLin * 0.65f), float3(0.0f)) * hlGate;
+        float knee = max(cutoffLin * 0.55f, 0.08f);
+        float soft = clamp(peak - cutoffLin + knee, 0.0f, 2.0f * knee);
+        float softContrib = (soft * soft) / (4.0f * knee);
+        float excessMag = max(peak - cutoffLin, 0.0f) + softContrib * 0.65f;
+        float3 brightExcess = s * (excessMag / max(peak, 1e-4f));
 
         accum += brightExcess * w;
         wSum += w;
@@ -863,7 +882,7 @@ kernel void kernel_halation_and_scatter(
     float invH = 1.0f / float(max(height, 1u));
 
     float activeRadPx = needBloom ? max(u.bloomRadiusPx, u.halationRadiusPxRGB.x * 0.75f) : u.halationRadiusPxRGB.x;
-    float effRadiusPx = clamp(activeRadPx * 1.15f, 6.0f, 42.0f);
+    float effRadiusPx = clamp(activeRadPx * 1.25f, 8.0f, 48.0f);
     float stepUV = (effRadiusPx / 16.0f) * invH;
 
     float3 blurAccum = float3(0.0f);
@@ -871,16 +890,16 @@ kernel void kernel_halation_and_scatter(
 
     for (int k = -16; k <= 16; ++k) {
         float fk = float(k) * (1.0f / 16.0f);
-        float w = exp(-2.0f * fk * fk);
+        float w = exp(-4.5f * fk * fk);
         float2 sampleUV = clamp(uvCenter + float2(0.0f, float(k) * stepUV), float2(0.0f), float2(1.0f));
         blurAccum += inHorizHalo.sample(linSampler, sampleUV).rgb * w;
         wSum += w;
     }
 
     float3 smoothBrightGlow = blurAccum / wSum;
-    float3 haloExcess = max(smoothBrightGlow - centerExp * 0.25f, float3(0.0f));
-    float3 halationSignal = needHalation ? (haloExcess * u.halationStrengthRGB.rgb * 2.80f) : float3(0.0f);
-    float3 bloomSignal = needBloom ? (smoothBrightGlow * u.bloomStrength * 1.10f) : float3(0.0f);
+    float3 haloScatter = smoothBrightGlow * (1.0f / (1.0f + centerExp * 0.35f));
+    float3 halationSignal = needHalation ? (haloScatter * u.halationStrengthRGB.rgb * 1.35f) : float3(0.0f);
+    float3 bloomSignal = needBloom ? (smoothBrightGlow * u.bloomStrength * 0.58f) : float3(0.0f);
 
     float3 finalExposure = max(centerExp + halationSignal + bloomSignal, float3(1e-7f));
     outScatteredExposure.write(float4(finalExposure, 1.0f), gid);
