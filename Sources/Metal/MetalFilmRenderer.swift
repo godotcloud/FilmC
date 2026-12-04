@@ -430,7 +430,7 @@ public final class MetalFilmRenderer {
         let zeroVec3 = SIMD3<Float>(0.0, 0.0, 0.0)
         let stockHalRatio = negStock.halationReflectanceRGB / SIMD3<Float>(0.028, 0.005, 0.001)
         let effectiveHalationRGB: SIMD3<Float> = params.halationEnabled
-            ? (params.halationStrengthRGB * simd_max(stockHalRatio, SIMD3<Float>(0.25, 0.25, 0.25)) * 4.2)
+            ? (params.halationStrengthRGB * simd_max(stockHalRatio, SIMD3<Float>(0.35, 0.35, 0.35)) * 6.5)
             : zeroVec3
         let halPxRGB: SIMD3<Float> = params.halationRadiusMicrometers * umToPx
 
