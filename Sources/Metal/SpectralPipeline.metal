@@ -542,7 +542,7 @@ kernel void kernel_fused_realtime_darkroom(
     normCoupled = clamp(normCoupled * exhFactor + float3(u.dminFogOffset * 0.12f), 0.0f, 1.0f);
 
     float3 netNegD = isReversal
-        ? (u.negativeDminRGB.rgb + (u.negativeDmaxRGB.rgb - u.negativeDminRGB.rgb) * pow(normCoupled, float3(1.92f)))
+        ? (u.negativeDminRGB.rgb + (u.negativeDmaxRGB.rgb - u.negativeDminRGB.rgb) * pow(normCoupled, float3(1.58f)))
         : (normCoupled * 2.0f);
 
     // Stage 4: Native-Resolution Multi-Layer Silver Halide Film Grain & Enlarger Print
@@ -1000,7 +1000,7 @@ kernel void kernel_develop_and_dir_couplers(
     if (isReversal) {
         float3 dMin = u.negativeDminRGB.rgb;
         float3 dMax = u.negativeDmaxRGB.rgb;
-        float3 curved = pow(normCoupled, float3(1.92f));
+        float3 curved = pow(normCoupled, float3(1.58f));
         float3 slideDensity = dMin + (dMax - dMin) * curved;
         outNegativeDensityCMY.write(float4(slideDensity, 1.0f), gid);
     } else {

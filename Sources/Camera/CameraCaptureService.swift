@@ -141,6 +141,14 @@ public enum ExposureControlMode: String, CaseIterable, Identifiable, Equatable {
     public var id: String { rawValue }
 }
 
+public enum WhiteBalanceControlMode: String, CaseIterable, Identifiable, Equatable {
+    case auto   = "AWB"
+    case locked = "WB-L"
+    case custom = "K/TINT"
+
+    public var id: String { rawValue }
+}
+
 public final class CameraCaptureService: NSObject, ObservableObject {
     @Published public var activeLens: iPhone13ProMaxLens = .wide26mm
     @Published public var isRecordingVideo: Bool = false
@@ -208,10 +216,17 @@ public final class CameraCaptureService: NSObject, ObservableObject {
     @Published public var minSupportedISO: Float = 32.0
     @Published public var maxSupportedISO: Float = 3200.0
 
+    // Industrial Hardware White Balance State
+    @Published public var wbMode: WhiteBalanceControlMode = .auto
+    @Published public var manualWBKelvin: Float = 5600.0
+    @Published public var manualWBTint: Float = 0.0
+
     // Live Hardware Telemetry (~10 Hz)
     @Published public var liveISO: Float = 100.0
     @Published public var liveShutterDenominator: Int = 60
     @Published public var liveLensPosition: Float = 0.50
+    @Published public var liveWBKelvin: Float = 5500.0
+    @Published public var liveWBTint: Float = 0.0
 
     // Synchronized Audio Recording
     @Published public var recordAudioEnabled: Bool = true
@@ -726,7 +741,7 @@ public final class CameraCaptureService: NSObject, ObservableObject {
                 if device.isExposureModeSupported(.continuousAutoExposure) {
                     device.exposureMode = .continuousAutoExposure
                 }
-                if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                if self.wbMode == .auto, device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
                     device.whiteBalanceMode = .continuousAutoWhiteBalance
                 }
                 device.unlockForConfiguration()
@@ -1003,6 +1018,92 @@ public final class CameraCaptureService: NSObject, ObservableObject {
                 device.unlockForConfiguration()
                 DispatchQueue.main.async {
                     self.statusBannerText = "Auto Exposure (AE) Reset"
+                }
+            } catch {}
+        }
+    }
+
+    // MARK: - Industrial Hardware White Balance Control (AWB / WB-L / Kelvin + Tint)
+    public func toggleWhiteBalanceLock() {
+        let nextMode: WhiteBalanceControlMode = (wbMode == .locked) ? .auto : .locked
+        DispatchQueue.main.async {
+            self.wbMode = nextMode
+        }
+        sessionQueue.async { [weak self] in
+            guard let self = self, let device = self.videoDeviceInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+                if nextMode == .locked && device.isWhiteBalanceModeSupported(.locked) {
+                    let currentGains = device.deviceWhiteBalanceGains
+                    let maxGain = device.maxWhiteBalanceGain
+                    let safeGains = AVCaptureDevice.WhiteBalanceGains(
+                        redGain: max(1.0, min(maxGain, currentGains.redGain)),
+                        greenGain: max(1.0, min(maxGain, currentGains.greenGain)),
+                        blueGain: max(1.0, min(maxGain, currentGains.blueGain))
+                    )
+                    device.setWhiteBalanceModeLocked(with: safeGains, completionHandler: nil)
+                    let tt = device.temperatureAndTintValues(for: safeGains)
+                    DispatchQueue.main.async {
+                        self.manualWBKelvin = max(2500, min(9500, tt.temperature))
+                        self.manualWBTint = max(-100, min(100, tt.tint))
+                        self.statusBannerText = String(format: "WB Locked · %.0fK (%+.0f)", tt.temperature, tt.tint)
+                    }
+                } else if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                    device.whiteBalanceMode = .continuousAutoWhiteBalance
+                    DispatchQueue.main.async {
+                        self.statusBannerText = "Auto White Balance (AWB) Active"
+                    }
+                }
+                device.unlockForConfiguration()
+            } catch {}
+        }
+    }
+
+    public func setManualWhiteBalance(kelvin: Float, tint: Float) {
+        let clampedK = max(2500.0, min(9500.0, kelvin))
+        let clampedT = max(-100.0, min(100.0, tint))
+        DispatchQueue.main.async {
+            self.wbMode = .custom
+            self.manualWBKelvin = clampedK
+            self.manualWBTint = clampedT
+        }
+        sessionQueue.async { [weak self] in
+            guard let self = self, let device = self.videoDeviceInput?.device else { return }
+            let tt = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: clampedK, tint: clampedT)
+            let rawGains = device.deviceWhiteBalanceGains(for: tt)
+            let maxGain = device.maxWhiteBalanceGain
+            let safeGains = AVCaptureDevice.WhiteBalanceGains(
+                redGain: max(1.0, min(maxGain, rawGains.redGain)),
+                greenGain: max(1.0, min(maxGain, rawGains.greenGain)),
+                blueGain: max(1.0, min(maxGain, rawGains.blueGain))
+            )
+            do {
+                try device.lockForConfiguration()
+                if device.isWhiteBalanceModeSupported(.locked) {
+                    device.setWhiteBalanceModeLocked(with: safeGains, completionHandler: nil)
+                }
+                device.unlockForConfiguration()
+                DispatchQueue.main.async {
+                    self.statusBannerText = String(format: "Manual WB · %.0fK (Tint %+.0f)", clampedK, clampedT)
+                }
+            } catch {}
+        }
+    }
+
+    public func resetToAutoWhiteBalance() {
+        DispatchQueue.main.async {
+            self.wbMode = .auto
+        }
+        sessionQueue.async { [weak self] in
+            guard let self = self, let device = self.videoDeviceInput?.device else { return }
+            do {
+                try device.lockForConfiguration()
+                if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                    device.whiteBalanceMode = .continuousAutoWhiteBalance
+                }
+                device.unlockForConfiguration()
+                DispatchQueue.main.async {
+                    self.statusBannerText = "Auto White Balance (AWB) Active"
                 }
             } catch {}
         }
@@ -1604,10 +1705,16 @@ extension CameraCaptureService: AVCaptureVideoDataOutputSampleBufferDelegate, AV
             let durSec = max(CMTimeGetSeconds(device.exposureDuration), 1e-5)
             let denom = max(1, Int((1.0 / durSec).rounded()))
             let lensPos = device.lensPosition
+            let gains = device.deviceWhiteBalanceGains
+            let tt = device.temperatureAndTintValues(for: gains)
+            let wbK = max(2000.0, min(12000.0, tt.temperature))
+            let wbT = max(-150.0, min(150.0, tt.tint))
             DispatchQueue.main.async {
                 self.liveISO = isoVal
                 self.liveShutterDenominator = denom
                 self.liveLensPosition = lensPos
+                self.liveWBKelvin = wbK
+                self.liveWBTint = wbT
             }
         }
     }

@@ -292,6 +292,23 @@ public struct SpektraCamMainView: View {
         }
         .onChange(of: params.negativeStockID) { newNegID in
             guard !isApplyingRecipe else { return }
+            if activeRecipeID == "standard_lab_neutral" {
+                // Reset any leftover HK Cinema artistic CC/split-tone/bleach overrides when choosing a standalone film stock
+                params.pushPullStops = 0.0
+                params.dirCouplerAmount = 1.0
+                params.dichroicYellowCC = 0.0
+                params.dichroicMagentaCC = 0.0
+                params.dichroicCyanCC = 0.0
+                params.shadowSplitGreenMagenta = 0.0
+                params.shadowSplitTealRed = 0.0
+                params.highlightWarmthGold = 0.0
+                params.crossProcessAmount = 0.0
+                params.chiaroscuroContrast = 0.0
+                params.bleachBypassAmount = 0.0
+                params.wideAngleDistortion = 0.0
+                params.stepPrintTrail = 0.0
+                params.opticalVignettingStrength = 0.25
+            }
             let neg = FilmStockDatabase.cameraStock(withID: newNegID)
             if neg.isMonochrome {
                 if params.printStockID != "ilford_multigrade_fb" {
@@ -485,6 +502,8 @@ public struct SpektraCamMainView: View {
                     Text("·")
                     Text("1/\(cameraService.liveShutterDenominator)s")
                     Text("·")
+                    Text(String(format: "%.0fK", cameraService.liveWBKelvin))
+                    Text("·")
                     Text(String(format: "EV %+.1f", cameraService.exposureBiasEV))
                     Text("·")
                     Text(cameraService.isManualFocusMode
@@ -620,6 +639,19 @@ public struct SpektraCamMainView: View {
                             .buttonStyle(.plain)
 
                             Button {
+                                cameraService.toggleWhiteBalanceLock()
+                            } label: {
+                                Text(cameraService.wbMode == .auto ? "AWB" : (cameraService.wbMode == .locked ? "WB-L" : "\(Int(cameraService.manualWBKelvin))K"))
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundColor(cameraService.wbMode != .auto ? .black : .mint)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 5)
+                                    .background(cameraService.wbMode != .auto ? Color.mint : Color.black.opacity(0.68))
+                                    .cornerRadius(10)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
                                 cameraService.splitAEAFEnabled.toggle()
                                 if !cameraService.splitAEAFEnabled {
                                     showAEReticle = false
@@ -665,6 +697,7 @@ public struct SpektraCamMainView: View {
                                 cameraService.activeParameters = fresh
                                 cameraService.resetToContinuousAutoFocus()
                                 cameraService.resetToAutoExposure()
+                                cameraService.resetToAutoWhiteBalance()
                             } label: {
                                 Text("RST")
                                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
@@ -913,7 +946,83 @@ public struct SpektraCamMainView: View {
                         Toggle("Auto Print EV Compensation", isOn: $params.autoPrintExposureComp)
                             .font(.system(size: 11, design: .monospaced))
                         paramSlider(title: "Optical Vignetting (cos⁴θ)", value: $params.opticalVignettingStrength, range: 0.0...1.0, unit: "")
-                        paramSlider(title: "Scene Color Temp", value: $params.sceneIlluminantKelvin, range: 2800...9000, unit: "K")
+                        // Industrial Hardware White Balance (AWB / WB-L / Custom Kelvin + Tint + Cinema Presets)
+                        HStack(spacing: 6) {
+                            Text("Hardware WB")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundColor(.white)
+                            Spacer()
+                            ForEach(WhiteBalanceControlMode.allCases) { mode in
+                                Button {
+                                    switch mode {
+                                    case .auto:
+                                        cameraService.resetToAutoWhiteBalance()
+                                    case .locked:
+                                        if cameraService.wbMode != .locked {
+                                            cameraService.toggleWhiteBalanceLock()
+                                        }
+                                    case .custom:
+                                        cameraService.setManualWhiteBalance(
+                                            kelvin: cameraService.liveWBKelvin,
+                                            tint: cameraService.liveWBTint
+                                        )
+                                    }
+                                } label: {
+                                    Text(mode.rawValue)
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .foregroundColor(cameraService.wbMode == mode ? .black : .mint)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(cameraService.wbMode == mode ? Color.mint : Color(white: 0.22))
+                                        .cornerRadius(6)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        if cameraService.wbMode == .custom {
+                            paramSlider(
+                                title: "WB Kelvin (Hardware)",
+                                value: Binding(
+                                    get: { cameraService.manualWBKelvin },
+                                    set: { newK in
+                                        cameraService.setManualWhiteBalance(kelvin: newK, tint: cameraService.manualWBTint)
+                                    }
+                                ),
+                                range: 2500.0...9500.0,
+                                unit: "K"
+                            )
+                            paramSlider(
+                                title: "WB Tint (Green ↔ Magenta)",
+                                value: Binding(
+                                    get: { cameraService.manualWBTint },
+                                    set: { newT in
+                                        cameraService.setManualWhiteBalance(kelvin: cameraService.manualWBKelvin, tint: newT)
+                                    }
+                                ),
+                                range: -100.0...100.0,
+                                unit: ""
+                            )
+                            HStack(spacing: 6) {
+                                ForEach([("3200K", Float(3200)), ("4300K", Float(4300)), ("5600K", Float(5600)), ("6500K", Float(6500))], id: \.0) { label, kVal in
+                                    Button {
+                                        cameraService.setManualWhiteBalance(kelvin: kVal, tint: 0.0)
+                                    } label: {
+                                        Text(label)
+                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                            .foregroundColor(abs(cameraService.manualWBKelvin - kVal) < 150 ? .black : .mint)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 4)
+                                            .background(abs(cameraService.manualWBKelvin - kVal) < 150 ? Color.mint : Color(white: 0.18))
+                                            .cornerRadius(5)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                Spacer()
+                            }
+                        }
+
+                        paramSlider(title: "Film Emulsion Color Temp", value: $params.sceneIlluminantKelvin, range: 2800...9000, unit: "K")
 
                     case .optics:
                         Picker("Optical Diffusion Filter", selection: $params.diffusionModel) {
