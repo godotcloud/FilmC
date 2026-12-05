@@ -317,9 +317,12 @@ public final class MetalFilmRenderer {
             for i in 0..<81 {
                 let lambda = Float(380 + i * 5)
                 let refIllum = Self.blackbodyNormalized(lambdaNM: lambda, kelvin: negStock.referenceKelvin)
-                let userKelvinRatio = Self.blackbodyNormalized(lambdaNM: lambda, kelvin: 5500.0)
-                                    / max(Self.blackbodyNormalized(lambdaNM: lambda, kelvin: sceneKelvin), 1e-5)
-                let effIllum = refIllum * (0.65 + 0.35 * userKelvinRatio)
+                // True Planckian color-temperature response:
+                // 3200K Tungsten film (`negStock.referenceKelvin = 3200`) exposed under 5500K daylight (`sceneKelvin = 5500`)
+                // receives excess blue/cyan energy (`blackbody(sceneKelvin) / blackbody(negStock.referenceKelvin)`).
+                let stockKelvinShift = Self.blackbodyNormalized(lambdaNM: lambda, kelvin: sceneKelvin)
+                                     / max(refIllum, 1e-5)
+                let effIllum = refIllum * (0.45 + 0.55 * stockKelvinShift)
                 let normSens = (negSens[i] * effIllum) / refIllumIntegral
                 cachedSensTable[i] = SIMD4<Float>(normSens.x, normSens.y, normSens.z, 1.0)
             }
@@ -357,9 +360,10 @@ public final class MetalFilmRenderer {
             // Hazeltine density-compensated Printer Lights polarity:
             // +Yellow CC (+filterCMY.z) -> warmer golden print; +Magenta CC (+filterCMY.y) -> richer crimson/magenta print;
             // -Magenta CC -> emerald green print; +Cyan CC (+filterCMY.x) -> cooler cyan/teal print.
-            let meanTrim = (filterCMY.x * 0.26 + filterCMY.y * 0.46 + filterCMY.z * 0.28) * 0.72
+            let meanTrim = (filterCMY.x * 0.26 + filterCMY.y * 0.46 + filterCMY.z * 0.28) * 0.45
             let balancedCMY = filterCMY - SIMD3<Float>(repeating: meanTrim)
-            let scaledFilter = -balancedCMY * 0.0062
+            // Physical Hazeltine / Durst Dichroic Printer Light scale (~0.0125 logE per CC unit)
+            let scaledFilter = -balancedCMY * 0.0125
             for i in 0..<81 {
                 let filterDensity = simd_dot(scaledFilter, dichroicLobes81[i])
                 let filterTrans = powf(10.0, -min(max(filterDensity, -2.0), 4.5))

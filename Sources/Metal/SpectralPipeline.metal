@@ -565,20 +565,19 @@ kernel void kernel_fused_realtime_darkroom(
     netNegD *= u.callierQFactor;
 
     float normNegLuma = clamp(dot(netNegD * 0.5f, float3(0.30f, 0.55f, 0.15f)), 0.0f, 1.0f);
-    float shWeight = smoothstep(0.05f, 0.18f, normNegLuma) * pow(clamp(1.0f - normNegLuma * 1.45f, 0.0f, 1.0f), 1.25f);
-    float hlWeight = smoothstep(0.32f, 0.66f, normNegLuma) * (1.0f - smoothstep(0.76f, 0.97f, normNegLuma));
+    float shWeight = smoothstep(0.03f, 0.14f, normNegLuma) * pow(clamp(1.0f - normNegLuma * 1.15f, 0.0f, 1.0f), 1.15f);
+    float hlWeight = smoothstep(0.30f, 0.64f, normNegLuma) * (1.0f - smoothstep(0.78f, 0.98f, normNegLuma));
 
     float shGM   = u.cinemaSplitTone.x;
     float shTR   = u.cinemaSplitTone.y;
     float hlGold = u.cinemaSplitTone.z;
 
-    // Skin-tone protection in warm midtones (when Red dye exposure exceeds Blue) so faces stay natural under cool presets
-    float skinMask = clamp((netNegD.z - netNegD.x) * 2.2f, 0.0f, 0.55f);
+    float skinMask = clamp((netNegD.z - netNegD.x) * 1.8f, 0.0f, 0.35f);
     float effShWeight = shWeight * (1.0f - skinMask);
     float3 zoneLogPrintShift = float3(
-        effShWeight * (0.18f * shTR + 0.06f * shGM) - hlWeight * (0.12f * hlGold),
-        effShWeight * (-0.20f * shGM + 0.03f * shTR) + hlWeight * (0.04f * hlGold),
-        effShWeight * (-0.16f * shTR + 0.08f * shGM) + hlWeight * (0.16f * hlGold)
+        effShWeight * (0.24f * shTR + 0.08f * shGM) - hlWeight * (0.16f * hlGold),
+        effShWeight * (-0.26f * shGM + 0.04f * shTR) + hlWeight * (0.05f * hlGold),
+        effShWeight * (-0.20f * shTR + 0.10f * shGM) + hlWeight * (0.20f * hlGold)
     );
 
     float3 netPrintOrScanDensity = float3(0.0f);
@@ -603,8 +602,9 @@ kernel void kernel_fused_realtime_darkroom(
         float baseSlope = 2.92f * pow(clamp(meanPrtG / 2.42f, 0.75f, 1.45f), 0.50f) * u.printGamma;
         float3 pSlope = float3(baseSlope * 1.01f, baseSlope * 1.00f, baseSlope * 0.99f);
         if (u.isReversalOrMono == 2) {
-            float vcMultiplier = 0.58f + 0.20f * u.bwMultigradeGrade;
+            float vcMultiplier = 0.65f + 0.24f * u.bwMultigradeGrade;
             pSlope = float3(baseSlope * vcMultiplier);
+            spanP *= 1.18f;
         }
 
         float3 xP = logPrintE + 0.7447f - 0.115f;
@@ -1046,20 +1046,19 @@ kernel void kernel_enlarger_print_and_grain(
     float3 netPrintOrScanDensity = float3(0.0f);
 
     float normNegLuma = clamp(dot(netNegD * 0.5f, float3(0.30f, 0.55f, 0.15f)), 0.0f, 1.0f);
-    float shWeight = smoothstep(0.05f, 0.18f, normNegLuma) * pow(clamp(1.0f - normNegLuma * 1.45f, 0.0f, 1.0f), 1.25f);
-    float hlWeight = smoothstep(0.32f, 0.66f, normNegLuma) * (1.0f - smoothstep(0.76f, 0.97f, normNegLuma));
+    float shWeight = smoothstep(0.03f, 0.14f, normNegLuma) * pow(clamp(1.0f - normNegLuma * 1.15f, 0.0f, 1.0f), 1.15f);
+    float hlWeight = smoothstep(0.30f, 0.64f, normNegLuma) * (1.0f - smoothstep(0.78f, 0.98f, normNegLuma));
 
     float shGM   = u.cinemaSplitTone.x;
     float shTR   = u.cinemaSplitTone.y;
     float hlGold = u.cinemaSplitTone.z;
 
-    // Skin-tone protection in warm midtones (when Red dye exposure exceeds Blue) so faces stay natural under cool presets
-    float skinMask = clamp((netNegD.z - netNegD.x) * 2.2f, 0.0f, 0.55f);
+    float skinMask = clamp((netNegD.z - netNegD.x) * 1.8f, 0.0f, 0.35f);
     float effShWeight = shWeight * (1.0f - skinMask);
     float3 zoneLogPrintShift = float3(
-        effShWeight * (0.18f * shTR + 0.06f * shGM) - hlWeight * (0.12f * hlGold),
-        effShWeight * (-0.20f * shGM + 0.03f * shTR) + hlWeight * (0.04f * hlGold),
-        effShWeight * (-0.16f * shTR + 0.08f * shGM) + hlWeight * (0.16f * hlGold)
+        effShWeight * (0.24f * shTR + 0.08f * shGM) - hlWeight * (0.16f * hlGold),
+        effShWeight * (-0.26f * shGM + 0.04f * shTR) + hlWeight * (0.05f * hlGold),
+        effShWeight * (-0.20f * shTR + 0.10f * shGM) + hlWeight * (0.20f * hlGold)
     );
 
     if (isReversal) {
@@ -1082,8 +1081,9 @@ kernel void kernel_enlarger_print_and_grain(
         float baseSlope = 2.92f * pow(clamp(meanPrtG / 2.42f, 0.75f, 1.45f), 0.50f) * u.printGamma;
         float3 pSlope = float3(baseSlope * 1.01f, baseSlope * 1.00f, baseSlope * 0.99f);
         if (u.isReversalOrMono == 2) {
-            float vcMultiplier = 0.58f + 0.20f * u.bwMultigradeGrade;
+            float vcMultiplier = 0.65f + 0.24f * u.bwMultigradeGrade;
             pSlope = float3(baseSlope * vcMultiplier);
+            spanP *= 1.18f;
         }
 
         float3 xP = logPrintE + 0.7447f - 0.115f;
