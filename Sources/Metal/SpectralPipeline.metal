@@ -432,13 +432,29 @@ kernel void kernel_fused_realtime_darkroom(
         baseLin = mix(baseLin, trailLin, blendWeight);
     }
 
-    // 1-Pixel Native-Resolution Eberhard Edge Acutance directly from sensor Luma plane
+    // Frieser (1960) Emulsion MTF Scatter (`u.inEmulsionScatterPx`) & DIR Eberhard Edge Radius (`u.dirRadiusPx`)
     float2 onePxUV = float2(1.0f / float(max(srcW, 1u)), 1.0f / float(max(srcH, 1u)));
+    float frieserRad = clamp(u.inEmulsionScatterPx * 0.85f, 0.5f, 3.2f);
+    float2 frieserUV = onePxUV * frieserRad;
+    float yFrieser = 0.25f * (
+        lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV + float2(0.0f, -frieserUV.y), float2(0.0f), float2(1.0f))).r +
+        lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV + float2(0.0f,  frieserUV.y), float2(0.0f), float2(1.0f))).r +
+        lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV + float2( frieserUV.x, 0.0f), float2(0.0f), float2(1.0f))).r +
+        lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV + float2(-frieserUV.x, 0.0f), float2(0.0f), float2(1.0f))).r
+    );
+    float scatterMix = clamp((u.inEmulsionScatterPx - 0.12f) * 0.28f, 0.0f, 0.42f);
+    if (scatterMix > 0.002f) {
+        float yBlended = mix(yCenter, yFrieser, scatterMix);
+        baseLin *= clamp(yBlended / max(yCenter, 1e-4f), 0.70f, 1.35f);
+    }
+
+    float dirRad = clamp(u.dirRadiusPx * 0.55f, 0.75f, 3.5f);
+    float2 dirUV = onePxUV * dirRad;
     float ySurround = 0.25f * (
-        lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV + float2(0.0f, -onePxUV.y), float2(0.0f), float2(1.0f))).r +
-        lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV + float2(0.0f,  onePxUV.y), float2(0.0f), float2(1.0f))).r +
-        lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV + float2( onePxUV.x, 0.0f), float2(0.0f), float2(1.0f))).r +
-        lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV + float2(-onePxUV.x, 0.0f), float2(0.0f), float2(1.0f))).r
+        lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV + float2(0.0f, -dirUV.y), float2(0.0f), float2(1.0f))).r +
+        lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV + float2(0.0f,  dirUV.y), float2(0.0f), float2(1.0f))).r +
+        lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV + float2( dirUV.x, 0.0f), float2(0.0f), float2(1.0f))).r +
+        lumaPlane.sample(bilinearSampler, clamp(sampleCenterUV + float2(-dirUV.x, 0.0f), float2(0.0f), float2(1.0f))).r
     );
     float eberhardEdgeDelta = clamp(yCenter - ySurround, -0.20f, 0.20f) * (1.0f - stepPrintTrail * 0.7f);
 
@@ -469,21 +485,28 @@ kernel void kernel_fused_realtime_darkroom(
     bool needBloom = (u.bloomStrength > 1e-4f);
     float3 smoothBrightGlow = float3(0.0f);
     if (needHalation || needBloom) {
-        float2 skirtOff = float2(1.0f / float(max(inHaloBlur.get_width(), 1u)),
-                                 1.0f / float(max(inHaloBlur.get_height(), 1u))) * 3.5f;
+        float2 texel = float2(1.0f / float(max(inHaloBlur.get_width(), 1u)),
+                              1.0f / float(max(inHaloBlur.get_height(), 1u)));
         float3 coreGlow = inHaloBlur.sample(bilinearSampler, sampleCenterUV).rgb;
-        float3 wideSkirt = 0.25f * (
-            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2( skirtOff.x,  skirtOff.y), float2(0.0f), float2(1.0f))).rgb +
-            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2(-skirtOff.x,  skirtOff.y), float2(0.0f), float2(1.0f))).rgb +
-            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2( skirtOff.x, -skirtOff.y), float2(0.0f), float2(1.0f))).rgb +
-            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2(-skirtOff.x, -skirtOff.y), float2(0.0f), float2(1.0f))).rgb
+        float2 midOff = texel * 2.2f;
+        float2 farOff = texel * 4.5f;
+        float3 midRing = 0.25f * (
+            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2( midOff.x,  0.0f), float2(0.0f), float2(1.0f))).rgb +
+            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2(-midOff.x,  0.0f), float2(0.0f), float2(1.0f))).rgb +
+            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2( 0.0f,  midOff.y), float2(0.0f), float2(1.0f))).rgb +
+            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2( 0.0f, -midOff.y), float2(0.0f), float2(1.0f))).rgb
         );
-        // Two-lobe optical scatter PSF: tight luminous core + wide silky exponential skirt
-        smoothBrightGlow = coreGlow * 0.45f + wideSkirt * 0.55f;
-        // Soft ratio attenuation instead of hard `max(glow - center*0.25, 0)` kink
-        float3 haloScatter = smoothBrightGlow * (1.0f / (1.0f + centerExp * 0.35f));
-        float3 halationSignal = needHalation ? (haloScatter * u.halationStrengthRGB.rgb * 1.35f) : float3(0.0f);
-        float3 bloomSignal = needBloom ? (smoothBrightGlow * u.bloomStrength * 0.58f) : float3(0.0f);
+        float3 farRing = 0.25f * (
+            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2( farOff.x,  farOff.y), float2(0.0f), float2(1.0f))).rgb +
+            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2(-farOff.x,  farOff.y), float2(0.0f), float2(1.0f))).rgb +
+            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2( farOff.x, -farOff.y), float2(0.0f), float2(1.0f))).rgb +
+            inHaloBlur.sample(bilinearSampler, clamp(sampleCenterUV + float2(-farOff.x, -farOff.y), float2(0.0f), float2(1.0f))).rgb
+        );
+        // Circular multi-ring Lorentzian optical PSF: zero boxy/ring artifacts
+        smoothBrightGlow = coreGlow * 0.40f + midRing * 0.38f + farRing * 0.22f;
+        float3 haloScatter = smoothBrightGlow * (1.0f / (1.0f + centerExp * 0.42f));
+        float3 halationSignal = needHalation ? (haloScatter * u.halationStrengthRGB.rgb * 1.45f) : float3(0.0f);
+        float3 bloomSignal = needBloom ? (smoothBrightGlow * u.bloomStrength * 0.48f) : float3(0.0f);
         centerExp = max(centerExp + halationSignal + bloomSignal, float3(1e-7f));
     }
 
@@ -777,6 +800,17 @@ kernel void kernel_spectral_upsample_and_expose(
         ), float3(1e-6f));
     } else {
         baseLin = max(inSceneLinear.sample(bilinearSampler, normCenterUV).rgb, float3(1e-6f));
+    }
+    float frieserMix = clamp((u.inEmulsionScatterPx - 0.12f) * 0.25f, 0.0f, 0.38f);
+    if (frieserMix > 0.002f) {
+        float2 fUV = float2(1.0f / float(max(width, 1u)), 1.0f / float(max(height, 1u))) * clamp(u.inEmulsionScatterPx * 0.85f, 0.5f, 3.2f);
+        float3 surrLin = 0.25f * (
+            inSceneLinear.sample(bilinearSampler, clamp(normCenterUV + float2( fUV.x, 0.0f), float2(0.0f), float2(1.0f))).rgb +
+            inSceneLinear.sample(bilinearSampler, clamp(normCenterUV + float2(-fUV.x, 0.0f), float2(0.0f), float2(1.0f))).rgb +
+            inSceneLinear.sample(bilinearSampler, clamp(normCenterUV + float2(0.0f,  fUV.y), float2(0.0f), float2(1.0f))).rgb +
+            inSceneLinear.sample(bilinearSampler, clamp(normCenterUV + float2(0.0f, -fUV.y), float2(0.0f), float2(1.0f))).rgb
+        );
+        baseLin = mix(baseLin, max(surrLin, float3(1e-6f)), frieserMix);
     }
 
     baseLin *= u.autoWBExposureRGB.rgb;

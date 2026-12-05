@@ -434,16 +434,7 @@ public final class MetalFilmRenderer {
             : zeroVec3
         let halPxRGB: SIMD3<Float> = params.halationRadiusMicrometers * umToPx
 
-        let modelMultiplier: Float
-        switch params.diffusionModel {
-        case .none:            modelMultiplier = 0.0
-        case .blackProMist1_8: modelMultiplier = 0.55
-        case .blackProMist1_4: modelMultiplier = 0.85
-        case .blackProMist1_2: modelMultiplier = 1.25
-        case .glimmerglass1_4: modelMultiplier = 0.95
-        case .vintageSoftLens: modelMultiplier = 1.15
-        }
-        let effBloomStrength: Float = params.bloomStrength * modelMultiplier
+        let effBloomStrength: Float = params.bloomStrength
 
         let netPrintEV: Float = params.autoPrintExposureComp
             ? (params.printExposureEV - params.exposureCompensationEV * 0.62)
@@ -486,17 +477,7 @@ public final class MetalFilmRenderer {
             blackPoint: params.blackPointOffset,
             whitePoint: params.whitePointOffset,
             printPipelineMode: Int32(params.printPipelineMode.rawValue),
-            negativeGammaRGB: {
-                if modeFlag == 0 {
-                    let gMean = (negStock.gammaRGB.x + negStock.gammaRGB.y + negStock.gammaRGB.z) / 3.0
-                    let gR = max(negStock.gammaRGB.x, gMean + 0.012)
-                    let gG = negStock.gammaRGB.y
-                    let gB = min(negStock.gammaRGB.z, gMean - 0.012)
-                    return SIMD4<Float>(gR, gG, gB, 0)
-                } else {
-                    return SIMD4<Float>(negStock.gammaRGB.x, negStock.gammaRGB.y, negStock.gammaRGB.z, 0)
-                }
-            }(),
+            negativeGammaRGB: SIMD4<Float>(negStock.gammaRGB.x, negStock.gammaRGB.y, negStock.gammaRGB.z, 0),
             negativeDminRGB: SIMD4<Float>(negStock.dMinRGB.x, negStock.dMinRGB.y, negStock.dMinRGB.z, 0),
             negativeDmaxRGB: SIMD4<Float>(negStock.dMaxRGB.x, negStock.dMaxRGB.y, negStock.dMaxRGB.z, 0),
             negativeShoulderRGB: SIMD4<Float>(negStock.shoulderSoftnessRGB.x, negStock.shoulderSoftnessRGB.y, negStock.shoulderSoftnessRGB.z, 0),

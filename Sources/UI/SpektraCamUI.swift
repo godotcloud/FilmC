@@ -922,6 +922,16 @@ public struct SpektraCamMainView: View {
                             }
                         }
                         .pickerStyle(.menu)
+                        .onChange(of: params.diffusionModel) { model in
+                            switch model {
+                            case .none:            params.bloomStrength = 0.00
+                            case .blackProMist1_8: params.bloomStrength = 0.14
+                            case .blackProMist1_4: params.bloomStrength = 0.28
+                            case .blackProMist1_2: params.bloomStrength = 0.46
+                            case .glimmerglass1_4: params.bloomStrength = 0.25
+                            case .vintageSoftLens: params.bloomStrength = 0.36
+                            }
+                        }
                         paramSlider(title: "Bloom / Mist Strength", value: $params.bloomStrength, range: 0.0...1.0, unit: "")
                         paramSlider(title: "Bloom Highlight Cutoff", value: $params.bloomHighlightThreshold, range: 0.15...1.2, unit: "")
                         paramSlider(title: "Scatter Radius", value: $params.bloomRadiusMicrometers, range: 30.0...450.0, unit: "µm")
